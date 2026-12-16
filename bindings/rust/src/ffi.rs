@@ -25,6 +25,7 @@ pub struct bts_item {
 #[repr(C)]
 pub struct bts_events {
     pub adapter: Option<unsafe extern "C" fn(*mut bts, c_int, *mut c_void)>,
+    pub link: Option<unsafe extern "C" fn(*mut bts, *const bts_peer, c_int, *mut c_void)>,
 }
 
 #[repr(C)]

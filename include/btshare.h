@@ -42,8 +42,12 @@ enum bts_adapter_state {
 	BTS_ADAPTER_ON,		/* switched on again by somebody */
 };
 
+struct bts_peer;
+
 struct bts_events {
 	void (*adapter)(struct bts *b, enum bts_adapter_state state, void *user);
+	/* A device has connected to the adapter, or has gone (UP 0): any device, on any program's doing. */
+	void (*link)(struct bts *b, const struct bts_peer *peer, int up, void *user);
 };
 
 struct bts_config {
@@ -270,6 +274,12 @@ BTS_API struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
 BTS_API void bts_remove(struct bts_item *item);
 BTS_API enum bts_item_state bts_state(const struct bts_item *item);
 BTS_API unsigned bts_number(const struct bts_item *item);	/* a listener's PSM or channel */
+/*
+ * The handle that devices see for the value of characteristic CHRC of a GATT service. It follows
+ * from the program's name, so it is the same on every run; when two services on the adapter fall
+ * on the same place, the one read second is moved, and this is then not where it is.
+ */
+BTS_API unsigned bts_gatt_handle(const struct bts_item *item, unsigned chrc);
 
 /* Notify: a new value of characteristic CHRC of a GATT service, to the devices that subscribed. 0, or -1. */
 BTS_API int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);

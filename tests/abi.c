@@ -20,7 +20,7 @@ int main(void)
 	F(bts_gattc_chrc, service); F(bts_gattc_chrc, service_len); F(bts_gattc_chrc, service_handle); END;
 	S(bts_gatt_target); F(bts_gatt_target, address); F(bts_gatt_target, random); F(bts_gatt_target, security); F(bts_gatt_target, pair);
 	F(bts_gatt_target, connected); F(bts_gatt_target, disconnected); F(bts_gatt_target, notified); F(bts_gatt_target, user); END;
-	S(bts_events); F(bts_events, adapter); END;
+	S(bts_events); F(bts_events, adapter); F(bts_events, link); END;
 	S(bts_config); F(bts_config, name); F(bts_config, adapter); F(bts_config, events); F(bts_config, user);
 	F(bts_config, run_dir); F(bts_config, key_dir); END;
 	S(bts_advert); F(bts_advert, data); F(bts_advert, data_len); F(bts_advert, scan_rsp); F(bts_advert, scan_rsp_len);

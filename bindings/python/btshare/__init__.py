@@ -46,8 +46,11 @@ _adapter_cb = CFUNCTYPE(None, c_void_p, c_int, c_void_p)
 _notice_cb = CFUNCTYPE(None, c_void_p, c_int, c_void_p)
 
 
+_link_cb = CFUNCTYPE(None, c_void_p, c_void_p, c_int, c_void_p)
+
+
 class _Events(Structure):
-    _fields_ = [("adapter", _adapter_cb)]
+    _fields_ = [("adapter", _adapter_cb), ("link", _link_cb)]
 
 
 class _Config(Structure):
@@ -459,7 +462,7 @@ class Adapter:
         self._clients = set()
         self._on_adapter = on_adapter
         self._adapter_cb = _adapter_cb(self._adapter_event)
-        self._events = _Events(self._adapter_cb)
+        self._events = _Events(self._adapter_cb, _link_cb())
         config = _Config(name.encode(), adapter.encode() if adapter else None, ctypes.pointer(self._events), None,
                          run_dir.encode() if run_dir else None, key_dir.encode() if key_dir else None)
         self._handle = lib.bts_join(ctypes.byref(config))

@@ -492,6 +492,11 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 		b->settings = now;
 		break;
 	default:
+		if ((ev == EV_DEVICE_CONNECTED || ev == EV_DEVICE_DISCONNECTED) && n >= 7 && b->events && b->events->link &&
+		    b->n_links < (int)(sizeof(b->links) / sizeof(b->links[0]))) {
+			memcpy(b->links[b->n_links].addr, p, 7);
+			b->links[b->n_links++].up = ev == EV_DEVICE_CONNECTED;
+		}
 		bts_advert_event(b, ev, p, n);
 		bts_scan_event(b, ev, p, n);
 		bts_connect_event(b, ev, p, n);
@@ -557,6 +562,17 @@ int bts_dispatch(struct bts *b)
 	for (i = 0; i < sizeof(order) / sizeof(order[0]); i++)
 		if ((pending & 1u << order[i]) && b->events && b->events->adapter)
 			b->events->adapter(b, order[i], b->user);
+	while (b->n_links) {	/* in the order they happened */
+		struct bts_peer peer;
+		char address[18];
+		int up = b->links[0].up;
+
+		bts_addr_str(address, b->links[0].addr);
+		peer.address = address;
+		peer.random = b->links[0].addr[6] == BDADDR_LE_RANDOM;
+		memmove(b->links, b->links + 1, (size_t)--b->n_links * sizeof(b->links[0]));
+		b->events->link(b, &peer, up, b->user);
+	}
 	/* a notice may remove items, its own too: start again after each */
 	for (it = b->items; it; it = it ? it->next : b->items)
 		if (it->state != it->told) {

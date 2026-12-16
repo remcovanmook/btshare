@@ -154,6 +154,8 @@ struct bts {
 	int n_keys;
 	int member;		/* the claim that says this program has joined */
 	unsigned pending;	/* events for the program, delivered by bts_dispatch(): 1 << state */
+	struct { uint8_t addr[7]; uint8_t up; } links[8];	/* devices that came or went, for bts_dispatch() to tell */
+	int n_links;
 	uint16_t added[8];	/* adapters that appeared while ours was gone, to look at */
 	int n_added;
 	struct bts_item *items;

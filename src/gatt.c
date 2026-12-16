@@ -178,6 +178,26 @@ static struct g_attr *attr_add(struct bts_gattd *g, unsigned h, unsigned end, in
 	return a;
 }
 
+/* Where a service's block of handles is, from the name of its file. */
+static uint16_t block_of(const char *file)
+{
+	uint32_t h = 2166136261u;
+
+	for (; *file; file++)
+		h = (h ^ (uint8_t)*file) * 16777619u;
+	return (uint16_t)(0x0100 + (h % 0x7f0) * BLOCK);
+}
+
+unsigned bts_gatt_handle(const struct bts_item *it, unsigned chrc)
+{
+	char file[NAME_MAX_LEN + 16];
+
+	if (it->kind != BTS_GATT_SERVICE)
+		return 0;
+	snprintf(file, sizeof(file), "%s.%u", it->b->name, it->gatt_seq);
+	return block_of(file) + 2u + 3u * chrc;
+}
+
 /* Read gatt/ and build the table. 1 when it is another table than before. */
 static int load_table(struct bts *b)
 {
@@ -194,8 +214,6 @@ static int load_table(struct bts *b)
 	while (d && (e = readdir(d))) {
 		struct g_svc *s = &g->svcs[g->n_svcs];
 		const char *dot = strrchr(e->d_name, '.');
-		uint32_t h = 2166136261u;
-		const char *c;
 		ssize_t n;
 
 		if (e->d_name[0] == '.' || !dot || dot == e->d_name || dot - e->d_name > NAME_MAX_LEN || g->n_svcs == G_SVCS)
@@ -222,9 +240,7 @@ static int load_table(struct bts *b)
 		memcpy(s->owner, e->d_name, (size_t)(dot - e->d_name));
 		s->seq = (unsigned)atoi(dot + 1);
 		/* its block of handles, from its file's name; the next free one when two names fall together */
-		for (c = e->d_name; *c; c++)
-			h = (h ^ (uint8_t)*c) * 16777619u;
-		s->base = (uint16_t)(0x0100 + (h % 0x7f0) * BLOCK);
+		s->base = block_of(e->d_name);
 		for (i = 0; i < g->n_svcs; i++)
 			if (g->svcs[i].base == s->base) {
 				s->base = (uint16_t)(s->base + BLOCK < 0xff00 ? s->base + BLOCK : 0x0100);
