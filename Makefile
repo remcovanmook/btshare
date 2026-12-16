@@ -79,6 +79,16 @@ check-python: $(SO) obj/abi
 check-lua:
 	$(MAKE) -C bindings/lua check
 
+# Go, Rust and Node: each compiles the library in.
+check-go:
+	cd bindings/go && go vet ./... && go test .
+
+check-rust: obj/abi
+	cd bindings/rust && BTSHARE_ABI_TOOL=$(CURDIR)/obj/abi cargo test
+
+check-node:
+	$(MAKE) -C bindings/node check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
@@ -93,4 +103,4 @@ install: all
 clean:
 	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small check-python check-lua install clean
+.PHONY: all check check-small check-python check-lua check-go check-rust check-node install clean

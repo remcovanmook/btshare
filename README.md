@@ -27,7 +27,7 @@ make check
 
 `make` builds `libbtshare.a`, `libbtshare.so.0`, the `btshare` tool and `btshare-helper`. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
 
-Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), the Python module (`make check-python`), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/DESIGN.md](docs/DESIGN.md) says what was.
+Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), the modules for Python, Lua, Go, Rust and Node (`make check-python` and so on), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/DESIGN.md](docs/DESIGN.md) says what was.
 
 ## Trying it
 
@@ -90,6 +90,12 @@ bts_leave(b);
 `make` also builds a shared library, `libbtshare.so.0`, which exports the calls of `btshare.h` and nothing else, and `btshare.pc` for pkg-config.
 
 - **Python**: [bindings/python](bindings/python/README.md). It loads the shared library; nothing is compiled.
+- **Lua**: [bindings/lua](bindings/lua/README.md). A Lua 5.4 module that holds the library.
+- **Go**: [bindings/go](bindings/go/README.md). A cgo package with the library compiled in.
+- **Rust**: [bindings/rust](bindings/rust/README.md). A crate with the library compiled in.
+- **Node.js**: [bindings/node](bindings/node/README.md). An addon that holds the library.
+
+None of them is published to a package registry yet: they are used from a checkout of this repository.
 
 ## Licence
 

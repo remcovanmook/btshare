@@ -55,6 +55,18 @@ jobs:
       - run: make check-python
       - run: nm -D --defined-only libbtshare.so.0 | grep -v " bts_" | grep -c . | grep -qx 0
 
+  # the modules for other languages: each builds, and its tests that need no Bluetooth pass
+  bindings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y lua5.4 liblua5.4-dev
+      - run: make check-lua
+      - run: make check-go
+      - run: make check-rust
+      - run: make check-node NODE_INC="$(dirname "$(dirname "$(which node)")")/include/node"
+
   # static musl builds for other machines, with zig: a 64-bit one, 32-bit ones, and a big-endian one
   cross:
     runs-on: ubuntu-24.04
