@@ -13,10 +13,11 @@
  *                                 over LE with a connectable advertisement "share-NAME"
  *   btshare connect NAME ADAPTER ADDRESS l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]
  *                                 join, connect, and pass lines between the terminal and the channel
- *   btshare gatt NAME ADAPTER UUID16 [each]
+ *   btshare gatt NAME ADAPTER UUID16 [each] [encrypted]
  *                                 join, and offer a GATT service with that UUID (four hex digits):
  *                                 a value to read and write, and one that counts every second;
- *                                 "each": every device gets a count of its own, with its address
+ *                                 "each": every device gets a count of its own, with its address;
+ *                                 "encrypted": only over an encrypted link, so a device has to pair
  *   btshare gattc NAME ADAPTER ADDRESS [encrypted] [pair] [random]
  *                                 join, connect to a device's GATT server, print what it has, read
  *                                 what can be read, and print its notifications for a few seconds
@@ -388,7 +389,7 @@ static void gatt_subscribed(struct bts_item *item, unsigned chrc, const struct b
 	fflush(stdout);
 }
 
-static int cmd_gatt(const char *name, const char *adapter, const char *uuid16, int each)
+static int cmd_gatt(const char *name, const char *adapter, const char *uuid16, int each, int encrypted)
 {
 	int i;
 
@@ -407,6 +408,7 @@ static int cmd_gatt(const char *name, const char *adapter, const char *uuid16, i
 	if (!b)
 		return 1;
 	gatt_each = each;
+	chrcs[0].encrypted = chrcs[1].encrypted = encrypted;
 	snprintf(gatt_value, sizeof(gatt_value), "hello from %s", name);
 	svc = bts_add(b, &spec);
 	if (!svc) {
@@ -853,8 +855,19 @@ int main(int argc, char **argv)
 			return r;
 		goto usage;
 	}
-	if ((argc == 5 || (argc == 6 && !strcmp(argv[5], "each"))) && !strcmp(argv[1], "gatt"))
-		return cmd_gatt(argv[2], argv[3], argv[4], argc == 6);
+	if (argc >= 5 && argc <= 7 && !strcmp(argv[1], "gatt")) {
+		int i, each = 0, enc = 0;
+
+		for (i = 5; i < argc; i++) {
+			if (!strcmp(argv[i], "each"))
+				each = 1;
+			else if (!strcmp(argv[i], "encrypted"))
+				enc = 1;
+			else
+				goto usage;
+		}
+		return cmd_gatt(argv[2], argv[3], argv[4], each, enc);
+	}
 	if (argc >= 4 && argc <= 7 && !strcmp(argv[1], "pairing")) {
 		int i, disc = 0, once = 0;
 		const char *seconds = NULL;
@@ -904,7 +917,7 @@ usage:
 			"       btshare scan NAME hciN|ADDRESS [active] [UUID128]\n"
 			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER] [encrypted]\n"
 			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]\n"
-			"       btshare gatt NAME hciN|ADDRESS UUID16 [each]\n"
+			"       btshare gatt NAME hciN|ADDRESS UUID16 [each] [encrypted]\n"
 			"       btshare gattc NAME hciN|ADDRESS DEVICE [encrypted] [pair] [random]\n"
 			"       btshare pairing NAME hciN|ADDRESS [SECONDS] [discoverable] [once]\n"
 			"       btshare forget NAME hciN|ADDRESS DEVICE [links]\n"

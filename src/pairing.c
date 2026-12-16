@@ -33,6 +33,8 @@
 struct bts_pair {
 	int claim, users, bondable_was;
 	int disc_set;			/* "discoverable" was switched on for the window */
+	uint8_t asked[6];		/* the device whose pairing the window's program was asked about, */
+	int asked_on, asked_yes;	/* while its link is up, and what it said */
 	uint8_t confirm[4][7];		/* devices that the kernel asks about */
 	int n_confirm;
 	struct bts_newkeys keys;	/* of the pairing under way */
@@ -196,6 +198,10 @@ void bts_pair_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n)
 			pr->keys.has_irk = 1;
 		}
 		break;
+	case EV_DEVICE_DISCONNECTED:	/* its pairing is over: a key that comes later is another pairing's */
+		if (n >= 6 && pr->asked_on && !memcmp(p, pr->asked, 6))
+			pr->asked_on = 0;
+		break;
 	case EV_AUTH_FAILED:	/* address (7), why */
 		if (n >= 7 && pr->n_failed < 4)
 			memcpy(pr->failed[pr->n_failed++], p, 7);
@@ -306,7 +312,8 @@ static void store(struct bts *b)
 	if (b->helped)
 		bts_helper_msg("store", b->index, NULL, &pr->keys, sizeof(pr->keys));
 	else
-		bts_keys_store(b->run, b->key_dir, b->addr_s, &pr->keys);
+		bts_keys_store(b->run, b->key_dir, b->addr_s, &pr->keys);	/* stored: what comes next is added to the file, and a later pairing of the device starts empty */
+	memset(&pr->keys, 0, sizeof(pr->keys));
 }
 
 static void tell(struct bts *b, const uint8_t addr[7], int ok)
@@ -368,11 +375,19 @@ void bts_pair_work(struct bts *b)
 	if (pr->dirty && (pr->keys.has_lk || pr->keys.n_ltk)) {
 		const uint8_t *id = pr->keys.n_ltk ? pr->keys.ltk[0].addr : pr->keys.has_lk ? pr->keys.lk.addr : pr->keys.peer;
 		uint8_t who[7];
-		int yes = 1;
+		int yes = 1, more;
 
+		/*
+		 * One pairing's keys come one after another, and the one for the other kind of link
+		 * may come after the first was stored: that is no second pairing. The program is asked
+		 * once for a device while its link is up, and its answer holds for all of it.
+		 */
+		more = pr->asked_on && !memcmp(pr->asked, id, 6);
 		memcpy(who, pr->keys.peer, 7);
 		it = window(b);
-		if (it && it->store && !(pr->out_on && !memcmp(who, pr->out_peer, 6))) {
+		if (more)
+			yes = pr->asked_yes;
+		else if (it && it->store && !(pr->out_on && !memcmp(who, pr->out_peer, 6))) {
 			struct bts_new_key key = { .classic = pr->keys.has_lk, .le = pr->keys.n_ltk > 0 };
 			char address[18];
 
@@ -384,13 +399,18 @@ void bts_pair_work(struct bts *b)
 			if (!b->pair || !b->pair->users)
 				return;
 		}
+		memcpy(pr->asked, id, 6);
+		pr->asked_on = 1;
+		pr->asked_yes = yes;
 		if (yes)
 			store(b);
 		else
 			refuse(b);
-		tell(b, who, yes);	/* every pairing, a device's second too */
-		if (!b->pair || !b->pair->users)
-			return;
+		if (!more) {
+			tell(b, who, yes);	/* every pairing, a device's second too */
+			if (!b->pair || !b->pair->users)
+				return;
+		}
 	}
 	for (i = 0; i < pr->n_failed; i++)
 		if (!(pr->out_on && !memcmp(pr->failed[i], pr->out_peer, 6)))

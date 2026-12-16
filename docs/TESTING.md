@@ -252,6 +252,16 @@ A Mac that had paired with a machine while bluetoothd served it, against that ma
 
 - after the link was encrypted the Mac asked for PSM 23 and PSM 31, was refused both, and asked for nothing more: no RFCOMM. The idle link was dropped four seconds later, the Mac tried once more, and gave up after 30 seconds
 
-So the request for PSM 31 follows from what the Mac remembers of a machine it paired with under bluetoothd, and a machine that moves from bluetoothd to btshare loses such a Mac until the Mac forgets it and pairs again, or until the holder answers on PSM 31. The second is not built, and is not planned: a Mac that pairs over LE, which is the method bt-console documents, is expected not to get into this. That expectation was not tested here.
+That Mac's pairing with that machine had been made over LE: its file had a long-term key and an identity key beside the link key. So it is not the pairing over LE that keeps a Mac away from PSM 31.
+
+A Mac that paired over LE with a machine that btshare served from the start, through an encrypted GATT characteristic, which is how bt-console's client pairs a Mac:
+
+- the pairing made a key for LE and, from it, one for classic Bluetooth
+- an RFCOMM session then opened at the first attempt: the Mac asked for the SDP server and for RFCOMM, and not for PSM 31
+- with that session held open, the Mac reached the GATT service over a new LE link, encrypted, and asked for nothing on PSM 31
+
+So the request for PSM 31 follows from what the Mac learned of a machine while bluetoothd served it, which offers GATT over classic Bluetooth in its service records. A Mac that pairs with a btshare machine does not ask. A machine that moves from bluetoothd to btshare loses the Macs that knew it until they forget it and pair again. Answering on PSM 31 in the holder would avoid that, and is not planned.
+
+That test showed that one pairing can reach the program in two parts, the key for LE first and the one for classic Bluetooth after it. A window that gives a device one key only would have refused the second part of its own pairing. A window's program is now asked once for a device while its link is up. On the adapter afterwards: a first pairing was taken, and a second one of the same device, on a new link, was refused.
 
 In that last test two programs were started at the same moment on an adapter that was off, and one failed to switch it on. That is open.

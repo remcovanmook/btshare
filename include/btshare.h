@@ -234,7 +234,9 @@ struct bts_new_key {
  * DISCOVERABLE: the adapter can be found by classic devices that search, for as long as the
  * window is open. It is put back as it was afterwards.
  *
- * STORE, if given, is asked before the key of a pairing is stored, and answers 1 or 0. On 0 the
+ * STORE, if given, is asked before the key of a pairing is stored, and answers 1 or 0. It is asked
+ * once for a device while its link is up: the keys of one pairing come one after another, and
+ * its answer holds for all of them. On 0 the
  * key is not stored, the device's link is ended, and the kernel gets back the keys that the
  * device had. The kernel does not
  * ask before every pairing (a classic "just works" one goes by ALLOW unseen), so this is where a
