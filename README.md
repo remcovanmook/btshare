@@ -6,12 +6,14 @@ The kernel already lets programs share most of an adapter. What is missing is a 
 
 ## State
 
-This is the start. The library can join an adapter and leave it:
+This is the start. The library can:
 
-- **Join** switches the adapter on, loads the stored pairing keys into the kernel, and cleans up after programs that exited without leaving.
-- **Leave** removes what the program claimed.
+- **Join** an adapter: switch it on, load the stored pairing keys into the kernel, and clean up after programs that exited without leaving.
+- **Add and remove advertisements.** Each program gets a slot of its own. The library keeps an advertisement on air: it adds it again after a device has connected, after another program removed it, and after the adapter was switched off and on. The program is told when its advertisement is up or down.
+- **Leave**: remove what the program added.
+- **Work without root**, for the members of one group, through a small helper.
 
-Advertising, scanning, listening, connecting, SDP and GATT are designed but not built.
+Scanning, listening, connecting, SDP and GATT are designed but not built.
 
 ## Building
 
@@ -20,7 +22,7 @@ make
 make check
 ```
 
-`make` builds `libbtshare.a` and the `btshare` tool. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
+`make` builds `libbtshare.a`, the `btshare` tool and `btshare-helper`. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
 
 ## Trying it
 
@@ -36,7 +38,23 @@ sudo ./btshare status
 
 This lists the programs that have joined each adapter and what they have claimed.
 
-A join needs root. Do not use it on an adapter that bluetoothd manages. bluetoothd does not follow btshare's rules, and nothing in btshare checks for it yet.
+To advertise a name, and accept connections:
+
+```bash
+sudo ./btshare advertise myprogram hci0 my-name connectable
+```
+
+Do not use btshare on an adapter that bluetoothd manages. bluetoothd does not follow btshare's rules, and nothing in btshare checks for it yet.
+
+## Without root
+
+`make install` installs the library, the tool and `btshare-helper`. The helper is installed setuid root and executable by the group `bluetooth`:
+
+```bash
+sudo make install GROUP=bluetooth
+```
+
+A member of that group can then join an adapter without `sudo`. The helper opens the kernel's management socket for the program and loads the keys. The key files stay readable by root only. [docs/DESIGN.md](docs/DESIGN.md) explains why it is done this way.
 
 ## Using the library
 

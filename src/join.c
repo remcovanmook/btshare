@@ -14,15 +14,13 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 #include "internal.h"
 
-#define RUN_DIR		"/run/btshare"
-#define KEY_DIR		"/var/lib/btshare"
-
 /* Read Info: address (6), version, manufacturer (2), supported settings (4), current settings (4), ... */
-static int read_info(struct bts *b, unsigned index, uint8_t addr[6], uint32_t *supported, uint32_t *current)
+int bts_read_info(struct bts *b, unsigned index, uint8_t addr[6], uint32_t *supported, uint32_t *current)
 {
 	uint8_t info[17];
 	size_t n;
@@ -75,7 +73,7 @@ static int find_adapter(struct bts *b, const char *want)
 
 		if (by_index >= 0 && index != by_index)
 			continue;
-		if (read_info(b, (unsigned)index, addr, NULL, NULL) != 0 || (by_addr && memcmp(addr, wanted, 6)))
+		if (bts_read_info(b, (unsigned)index, addr, NULL, NULL) != 0 || (by_addr && memcmp(addr, wanted, 6)))
 			continue;
 		b->index = index;
 		memcpy(b->addr, addr, 6);
@@ -116,11 +114,19 @@ int bts_setup(struct bts *b)
 	uint32_t supported;
 	uint8_t addr[6];
 
-	if (read_info(b, (unsigned)b->index, addr, &supported, &b->settings) != 0) {
+	if (bts_read_info(b, (unsigned)b->index, addr, &supported, &b->settings) != 0) {
 		bts_fail(EIO, "the kernel does not answer for adapter hci%d", b->index);
 		return -1;
 	}
-	if (bts_keys_load(b) < 0)
+	if (b->keys_loaded) {
+		b->keys_loaded = 0;	/* by the helper, a moment ago */
+	} else if (b->helped) {	/* the helper loads them: this program cannot read the key files */
+		int fd = bts_helper("join", b->index, &b->n_keys);
+
+		if (fd < 0)
+			return -1;
+		close(fd);
+	} else if (bts_keys_load(b) < 0)
 		return -1;
 	/* one that the adapter has not got is not needed: an LE-only adapter has no simple pairing */
 	if ((supported & SET_SSP) && !(b->settings & SET_SSP) && set_on(b, OP_SET_SSP, "simple pairing") < 0)
@@ -211,25 +217,32 @@ void bts_sweep(struct bts *b)
 	drop_peers(b);
 }
 
-static int make_dirs(struct bts *b, const char *run_dir)
+/*
+ * The adapter's directory and what is in it. GROUP 0 or more: the directories are for that group
+ * to write in (the helper does this, for the group that may run it), also where they exist.
+ */
+int bts_dirs(struct bts *b, const char *run_dir, long group)
 {
 	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer" };
-	char path[PATH_LEN + 16];
+	char path[PATH_LEN];
 	size_t i;
 
 	if (snprintf(b->run, sizeof(b->run), "%s/%s", run_dir, b->addr_s) >= (int)sizeof(b->run)) {
 		bts_fail(ENAMETOOLONG, "%s: too long", run_dir);
 		return -1;
 	}
-	if (mkdir(run_dir, 0755) < 0 && errno != EEXIST) {
-		bts_fail(errno == EACCES ? EPERM : errno, errno == EACCES ? "%s: joining an adapter needs root" : "%s: %s",
-			 run_dir, strerror(errno));
-		return -1;
-	}
-	for (i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
-		snprintf(path, sizeof(path), "%s%s", b->run, subs[i]);
+	for (i = 0; i <= sizeof(subs) / sizeof(subs[0]); i++) {
+		if (i == 0)
+			snprintf(path, sizeof(path), "%s", run_dir);
+		else
+			snprintf(path, sizeof(path), "%s%s", b->run, subs[i - 1]);
 		if (mkdir(path, 0755) < 0 && errno != EEXIST) {
-			bts_fail(errno == EACCES ? EPERM : errno, "%s: %s", path, strerror(errno));
+			bts_fail(errno == EACCES ? EPERM : errno, errno == EACCES ? "%s: joining an adapter needs root" : "%s: %s",
+				 path, strerror(errno));
+			return -1;
+		}
+		if (group >= 0 && (chown(path, (uid_t)-1, (gid_t)group) < 0 || chmod(path, 02775) < 0)) {
+			bts_fail(errno, "%s: %s", path, strerror(errno));
 			return -1;
 		}
 	}
@@ -261,7 +274,7 @@ struct bts *bts_join(const struct bts_config *c)
 	b = calloc(1, sizeof(*b));
 	if (!b)
 		return NULL;
-	b->mgmt = b->ep = b->member = -1;
+	b->mgmt = b->ep = b->member = b->timer = b->watch = -1;
 	b->index = -1;
 	b->events = c->events;
 	b->user = c->user;
@@ -271,7 +284,28 @@ struct bts *bts_join(const struct bts_config *c)
 		goto fail;
 	}
 	b->mgmt = bts_mgmt_open();
-	if (b->mgmt < 0 || find_adapter(b, c->adapter) < 0 || make_dirs(b, c->run_dir ? c->run_dir : RUN_DIR) < 0)
+	if (b->mgmt < 0 || find_adapter(b, c->adapter) < 0)
+		goto fail;
+	/*
+	 * Not root: the socket just opened may only look. The helper, for those who may run it,
+	 * makes the directories, loads the keys and passes a socket that may do everything.
+	 */
+	if (geteuid() != 0) {
+		int fd;
+
+		if (c->run_dir || c->key_dir) {
+			bts_fail(EPERM, "directories of your own need root: the helper uses the standard ones");
+			goto fail;
+		}
+		fd = bts_helper("join", b->index, &b->n_keys);
+		if (fd < 0)
+			goto fail;
+		close(b->mgmt);
+		b->keys_loaded = 1;
+		b->mgmt = fd;
+		b->helped = 1;
+	}
+	if (bts_dirs(b, c->run_dir ? c->run_dir : RUN_DIR, -1) < 0)
 		goto fail;
 
 	snprintf(dir, sizeof(dir), "%s/member", b->run);
@@ -288,7 +322,9 @@ struct bts *bts_join(const struct bts_config *c)
 	bts_sweep(b);
 
 	b->ep = epoll_create1(EPOLL_CLOEXEC);
-	if (b->ep < 0 || epoll_ctl(b->ep, EPOLL_CTL_ADD, b->mgmt, &ev) < 0) {
+	b->timer = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (b->ep < 0 || b->timer < 0 || epoll_ctl(b->ep, EPOLL_CTL_ADD, b->mgmt, &ev) < 0 ||
+	    epoll_ctl(b->ep, EPOLL_CTL_ADD, b->timer, &ev) < 0) {
 		bts_fail(errno, "epoll: %s", strerror(errno));
 		goto fail;
 	}
@@ -307,6 +343,12 @@ void bts_leave(struct bts *b)
 
 	if (!b)
 		return;
+	while (b->items)
+		bts_remove(b->items);
+	if (b->watch >= 0)
+		close(b->watch);
+	if (b->timer >= 0)
+		close(b->timer);
 	if (b->member >= 0) {
 		snprintf(dir, sizeof(dir), "%s/member", b->run);
 		bts_release(dir, b->name, b->member);
@@ -367,6 +409,9 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 			b->pending |= 1u << BTS_ADAPTER_ON;
 		b->settings = now;
 		break;
+	default:
+		bts_advert_event(b, ev, p, n);
+		break;
 	}
 }
 
@@ -374,7 +419,8 @@ int bts_dispatch(struct bts *b)
 {
 	static const enum bts_adapter_state order[] = { BTS_ADAPTER_GONE, BTS_ADAPTER_BACK, BTS_ADAPTER_OFF, BTS_ADAPTER_ON };
 	int r = bts_mgmt_read(b);
-	unsigned pending;
+	struct bts_item *it;
+	unsigned pending, handled = 0;
 	uint8_t addr[6];
 	size_t i;
 
@@ -382,7 +428,7 @@ int bts_dispatch(struct bts *b)
 	while (b->n_added) {
 		unsigned index = b->added[--b->n_added];
 
-		if (b->index >= 0 || read_info(b, index, addr, NULL, NULL) != 0 || memcmp(addr, b->addr, 6))
+		if (b->index >= 0 || bts_read_info(b, index, addr, NULL, NULL) != 0 || memcmp(addr, b->addr, 6))
 			continue;
 		b->index = (int)index;
 		b->n_added = 0;
@@ -390,10 +436,36 @@ int bts_dispatch(struct bts *b)
 		b->pending |= 1u << BTS_ADAPTER_BACK;
 		b->pending &= ~(1u << BTS_ADAPTER_ON);	/* the setup's own doing */
 	}
+	/*
+	 * The adapter is another than it was: what was added is added again, or is down until it can
+	 * be. The work sends commands, and an event that arrives while one waits for its answer may
+	 * change the adapter again: so until nothing new has come.
+	 */
+	do {
+		unsigned fresh = b->pending & ~handled;
+
+		handled |= fresh;
+		if (fresh) {
+			if (fresh & (1u << BTS_ADAPTER_GONE | 1u << BTS_ADAPTER_BACK))
+				bts_watch_close(b);	/* it may have another number now */
+			bts_advert_again(b);
+		}
+		bts_advert_work(b);
+	} while (b->pending & ~handled);
+
 	pending = b->pending;
 	b->pending = 0;
 	for (i = 0; i < sizeof(order) / sizeof(order[0]); i++)
 		if ((pending & 1u << order[i]) && b->events && b->events->adapter)
 			b->events->adapter(b, order[i], b->user);
+	/* a notice may remove items, its own too: start again after each */
+	for (it = b->items; it; it = it ? it->next : b->items)
+		if (it->state != it->told) {
+			it->told = it->state;
+			if (it->notice) {
+				it->notice(it, it->state, it->user);
+				it = NULL;
+			}
+		}
 	return r;
 }

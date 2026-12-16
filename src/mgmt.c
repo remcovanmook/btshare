@@ -53,7 +53,7 @@ int bts_mgmt_open(void)
 	return fd;
 }
 
-static long now_ms(void)
+long bts_now_ms(void)
 {
 	struct timespec t;
 
@@ -85,14 +85,14 @@ int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, s
 	struct msghdr m = { .msg_iov = iov, .msg_iovlen = len ? 2 : 1 };
 	struct pollfd p = { .fd = b->mgmt, .events = POLLIN };
 	uint8_t ev[1024];
-	long end = now_ms() + CMD_MS, left;
+	long end = bts_now_ms() + CMD_MS, left;
 	ssize_t n;
 
 	if (rsp_len)
 		*rsp_len = 0;
 	if (sendmsg(b->mgmt, &m, 0) < 0)
 		return -1;
-	while ((left = end - now_ms()) > 0) {
+	while ((left = end - bts_now_ms()) > 0) {
 		if (poll(&p, 1, (int)left) <= 0)
 			continue;
 		n = packet(b, ev, sizeof(ev));

@@ -4,7 +4,7 @@
  *
  * A program joins an adapter, adds what it offers, connects to other devices, and leaves. The
  * library follows the rules that make this safe next to other programs that use it
- * (docs/DESIGN.md). This file has join and leave; the rest follows.
+ * (docs/DESIGN.md). So far there are join and leave, and add and remove for advertisements.
  *
  * The library starts no threads and does not block for long. bts_fd() is a file descriptor for
  * the program's own poll loop; when it is readable the program calls bts_dispatch(), and the
@@ -18,6 +18,7 @@ extern "C" {
 #endif
 
 struct bts;	/* an adapter that this program has joined */
+struct bts_item;	/* one thing that this program has added */
 
 enum bts_adapter_state {
 	BTS_ADAPTER_GONE,	/* unplugged, or its driver has gone */
@@ -48,7 +49,7 @@ struct bts_config {
  *   ENODEV  no such adapter
  *   EBUSY   another program has the adapter to itself (an HCI user channel)
  *   EEXIST  a program of this name has joined already
- *   EPERM   not allowed (root, or CAP_NET_ADMIN and write access to the directories)
+ *   EPERM   not allowed: the program is not root, and may not run btshare-helper
  *   EINVAL  the name
  */
 struct bts *bts_join(const struct bts_config *config);
@@ -58,6 +59,58 @@ void bts_leave(struct bts *b);
 
 int bts_fd(struct bts *b);
 int bts_dispatch(struct bts *b);	/* 0, or -1: the management socket has failed */
+
+/*
+ * Add and remove.
+ *
+ * bts_add() publishes one thing and returns its item, or NULL with errno and bts_why():
+ *   ENOSPC  every advertising slot of the adapter is taken
+ *   EMSGSIZE the data is too long
+ *   ENODEV  the adapter has gone
+ * An item starts as BTS_ITEM_PENDING. The library keeps it up from then on: it adds an
+ * advertisement again when the adapter stopped it (a device that connects ends a connectable
+ * advertisement), when the adapter refused it, and when the adapter comes back. Each change of
+ * state is told to the item's notice function, from bts_dispatch().
+ *
+ * bts_remove() takes the item away. bts_leave() removes the items that are left.
+ */
+enum bts_kind {
+	BTS_ADVERT = 1,
+};
+
+enum bts_item_state {
+	BTS_ITEM_PENDING,	/* asked for; the adapter has not answered yet */
+	BTS_ITEM_UP,
+	BTS_ITEM_DOWN,		/* not there now (the adapter is off or gone, or refuses): tried again later */
+};
+
+/*
+ * An advertisement. DATA and SCAN_RSP are in the format that goes on air: one or more of length,
+ * type, value. At most 31 bytes each; 28 for DATA when DISCOVERABLE, which adds the flags field.
+ * MIN_MS and MAX_MS give the interval; 0 for the kernel's (1.28 s).
+ */
+struct bts_advert {
+	const void *data;
+	unsigned data_len;
+	const void *scan_rsp;
+	unsigned scan_rsp_len;
+	int connectable;
+	int discoverable;
+	unsigned min_ms, max_ms;
+};
+
+struct bts_spec {
+	enum bts_kind kind;
+	union {
+		struct bts_advert advert;
+	};
+	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);	/* or NULL */
+	void *user;
+};
+
+struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
+void bts_remove(struct bts_item *item);
+enum bts_item_state bts_state(const struct bts_item *item);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */
 const char *bts_adapter(const struct bts *b);
