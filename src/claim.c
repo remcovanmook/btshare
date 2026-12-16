@@ -74,6 +74,15 @@ int bts_claim_alive(const char *path)
  */
 int bts_claim(const char *dir, const char *name, const char *owner)
 {
+	char line[80];
+	int n = snprintf(line, sizeof(line), "%s\n", owner);
+
+	return bts_claim_data(dir, name, line, n < (int)sizeof(line) ? (size_t)n : sizeof(line) - 1);
+}
+
+/* The same, with LEN bytes of DATA as the file's content. */
+int bts_claim_data(const char *dir, const char *name, const void *data, size_t len)
+{
 	char path[PATH_LEN], tmp[PATH_LEN];
 	int fd, dead, tries;
 
@@ -87,7 +96,7 @@ int bts_claim(const char *dir, const char *name, const char *owner)
 		fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
 		if (fd < 0)
 			return -1;
-		if (flock(fd, LOCK_EX | LOCK_NB) < 0 || dprintf(fd, "%s\n", owner) < 0) {
+		if (flock(fd, LOCK_EX | LOCK_NB) < 0 || write(fd, data, len) != (ssize_t)len) {
 			int e = errno;
 
 			unlink(tmp);

@@ -5,6 +5,7 @@
  *   btshare-helper join N     make the directories, load the keys of adapter hciN into the
  *                             kernel, and pass a management socket that may change things
  *   btshare-helper watch N    pass the socket that watches hciN's answers about advertising
+ *   btshare-helper sdp N      pass a listener on hciN's SDP channel, if no program has it
  *   btshare-helper store N    store the keys of a pairing, which are sent over the socket
  *   btshare-helper forget N ADDRESS   remove a device's keys
  *
@@ -58,7 +59,7 @@ int main(int argc, char **argv)
 			return fail("the socket for the adapter's answers");
 		return 0;
 	}
-	if (strcmp(argv[1], "join") && strcmp(argv[1], "store") && strcmp(argv[1], "forget"))
+	if (strcmp(argv[1], "join") && strcmp(argv[1], "store") && strcmp(argv[1], "forget") && strcmp(argv[1], "sdp"))
 		return 2;
 
 	b.index = (int)n;
@@ -71,6 +72,10 @@ int main(int argc, char **argv)
 	snprintf(b.key_dir, sizeof(b.key_dir), "%s", KEY_DIR);
 	if (stat("/proc/self/exe", &self) < 0)
 		return fail("/proc/self/exe");
+	if (!strcmp(argv[1], "sdp")) {
+		fd = bts_sdp_socket(b.addr);
+		return fd >= 0 && bts_send_fd(3, fd, 0) == 0 ? 0 : 1;	/* taken: another program is the server */
+	}
 	if (bts_dirs(&b, RUN_DIR, (long)self.st_gid) < 0)
 		return fail("the directories");
 	if (!strcmp(argv[1], "store") || !strcmp(argv[1], "forget")) {

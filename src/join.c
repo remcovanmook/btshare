@@ -356,6 +356,7 @@ void bts_leave(struct bts *b)
 	while (b->items)
 		bts_remove(b->items);
 	bts_pair_drop(b);
+	bts_sdp_drop(b);
 	free(b->reports);
 	if (b->watch >= 0)
 		close(b->watch);
@@ -477,6 +478,7 @@ int bts_dispatch(struct bts *b)
 		bts_scan_work(b);
 		bts_listen_work(b);
 		bts_pair_work(b);
+		bts_sdp_work(b);
 		bts_connect_work(b);
 		bts_arm(b);
 	} while (b->pending & ~handled);

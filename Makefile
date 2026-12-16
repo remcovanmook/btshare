@@ -9,7 +9,7 @@ LIBEXECDIR ?= $(PREFIX)/libexec
 GROUP      ?= bluetooth
 ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"'
 
-SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/advert.c src/scan.c src/channel.c src/pairing.c src/helper.c
+SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/helper.c
 OBJ = $(SRC:src/%.c=obj/%.o)
 
 all: libbtshare.a btshare btshare-helper

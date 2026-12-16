@@ -160,6 +160,10 @@ enum bts_security {
  * Other devices can reach a listener only when the adapter lets them connect: over LE that takes
  * a connectable advertisement (BTS_ADVERT); for RFCOMM the library switches the adapter's
  * "connectable" setting on.
+ *
+ * An RFCOMM listener with a SERVICE_UUID is a service that other devices can find: the library
+ * publishes its SDP record, with the channel and SERVICE_NAME, and takes it away with the item.
+ * The UUID is 2 or 16 bytes, as it is written (the Serial Port's is 0x11, 0x01).
  */
 struct bts_peer {
 	const char *address;	/* "AA:BB:CC:DD:EE:FF" */
@@ -171,6 +175,9 @@ struct bts_listen {
 	unsigned number;
 	enum bts_security security;
 	void (*accepted)(struct bts_item *item, int fd, const struct bts_peer *peer, void *user);
+	const unsigned char *service_uuid;	/* or NULL */
+	unsigned service_uuid_len;
+	const char *service_name;
 };
 
 /*

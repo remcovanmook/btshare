@@ -186,12 +186,13 @@ static void list(const char *run, const char *adapter, const char *sub, const ch
 			continue;
 		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		owner[0] = 0;
-		f = fopen(path, "r");
+		f = strcmp(sub, "sdp") ? fopen(path, "r") : NULL;
 		if (f) {
 			if (fgets(owner, sizeof(owner), f))
 				owner[strcspn(owner, "\n")] = 0;
 			fclose(f);
-		}
+		} else	/* a record's file is the record: its name begins with its program's */
+			snprintf(owner, sizeof(owner), "%.*s", (int)strcspn(e->d_name, "."), e->d_name);
 		printf("  %-8s %-12s %-16s %s\n", what, e->d_name, owner, bts_claim_alive(path) ? "" : "(its program has gone)");
 	}
 	closedir(d);
@@ -214,7 +215,7 @@ static int status(void)
 		list(run, e->d_name, "member", "member");
 		list(run, e->d_name, "adv", "advert");
 		list(run, e->d_name, "monitor", "scan");
-		list(run, e->d_name, "sdp", "sdp");
+		list(run, e->d_name, "sdp", "service");
 		list(run, e->d_name, "gatt", "gatt");
 	}
 	closedir(d);
@@ -339,12 +340,19 @@ static int cmd_listen(const char *name, const char *adapter, const char *transpo
 	struct bts_spec spec = { .kind = BTS_LISTEN, .listen = { .transport = transport_of(transport),
 				 .number = number ? (unsigned)strtoul(number, NULL, 0) : 0, .accepted = accepted,
 				 .security = encrypted ? BTS_SEC_ENCRYPTED : BTS_SEC_NONE } };
+	static const unsigned char serial_port[2] = { 0x11, 0x01 };
 	struct bts_item *l;
-	char buf[512];
+	char buf[512], service[40];
 	int i;
 
 	if (!b)
 		return 1;
+	if (spec.listen.transport == BTS_RFCOMM) {	/* a service that can be found */
+		snprintf(service, sizeof(service), "share-%.19s", name);
+		spec.listen.service_uuid = serial_port;
+		spec.listen.service_uuid_len = 2;
+		spec.listen.service_name = service;
+	}
 	l = bts_add(b, &spec);
 	if (!l) {
 		fprintf(stderr, "btshare: %s\n", bts_why());

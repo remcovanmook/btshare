@@ -166,6 +166,7 @@ struct bts {
 	int discovering;	/* a round of asking is under way, ours or another program's */
 	long discover_due;	/* when to try a round again */
 	struct bts_pair *pair;		/* pairing.c */
+	struct bts_sdp *sdp;		/* sdp.c */
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
@@ -189,6 +190,7 @@ struct bts_item {
 	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
 	/* a listener */
+	char record[48];	/* its record's file in sdp/, if it is a service */
 	int fd;
 	enum bts_transport transport;
 	unsigned number;
@@ -220,6 +222,7 @@ void bts_fail(int err, const char *fmt, ...) __attribute__((format(printf, 2, 3)
 
 /* claim.c */
 int bts_claim(const char *dir, const char *name, const char *owner);
+int bts_claim_data(const char *dir, const char *name, const void *data, size_t len);
 void bts_release(const char *dir, const char *name, int fd);
 int bts_claim_dead(const char *path);
 void bts_claim_bury(const char *path, int fd);
@@ -244,6 +247,14 @@ void bts_connect_work(struct bts *b);
 void bts_connect_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
 long bts_connect_due(struct bts *b);
 void bts_connect_drop(struct bts *b);
+
+/* sdp.c */
+int bts_sdp_publish(struct bts *b, const uint8_t *uuid, unsigned uuid_len, unsigned channel, const char *name, char *file, size_t file_len);
+void bts_sdp_unpublish(struct bts *b, const char *file, int fd);
+int bts_sdp_socket(const uint8_t addr[6]);
+void bts_sdp_work(struct bts *b);
+long bts_sdp_due(struct bts *b);
+void bts_sdp_drop(struct bts *b);
 
 /* scan.c */
 #define REPORTS_MAX	16

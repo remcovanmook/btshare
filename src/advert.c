@@ -96,6 +96,9 @@ void bts_arm(struct bts *b)
 	due = bts_pair_due(b);
 	if (due && (!first || due < first))
 		first = due;
+	due = bts_sdp_due(b);
+	if (due && (!first || due < first))
+		first = due;
 
 	for (it = b->items; it; it = it->next)
 		if (it->due && (!first || it->due < first))
@@ -458,6 +461,7 @@ struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec)
 	if (it) {
 		it->notice = spec->notice;
 		it->user = spec->user;
+		bts_arm(b);	/* what it wants done next: bts_dispatch() is woken for it */
 	}
 	return it;
 }

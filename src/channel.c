@@ -122,6 +122,17 @@ struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
 	it->b = b;
 	it->kind = BTS_LISTEN;
 	it->claim = -1;
+	if (l->service_uuid && l->transport == BTS_RFCOMM) {
+		it->claim = bts_sdp_publish(b, l->service_uuid, l->service_uuid_len, n, l->service_name, it->record, sizeof(it->record));
+		if (it->claim < 0) {
+			e = errno;
+			epoll_ctl(b->ep, EPOLL_CTL_DEL, fd, NULL);
+			close(fd);
+			free(it);
+			errno = e;
+			return NULL;
+		}
+	}
 	it->fd = fd;
 	it->transport = l->transport;
 	it->number = n;
@@ -136,6 +147,8 @@ struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
 
 void bts_listen_remove(struct bts_item *it)
 {
+	if (it->claim >= 0)
+		bts_sdp_unpublish(it->b, it->record, it->claim);
 	epoll_ctl(it->b->ep, EPOLL_CTL_DEL, it->fd, NULL);
 	close(it->fd);
 }
