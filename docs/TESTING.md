@@ -129,7 +129,7 @@ One attempt against another machine, whose GATT server is bluetoothd, ended befo
 
 ## The bleak backend
 
-With bleak 0.22.3 and no bluetoothd running, through bleak's own interface:
+With bleak 0.22.3 and with bleak 3.1.0, each time with no bluetoothd running, through bleak's own interface. The two versions differ in what a backend looks like, and the backend serves both:
 
 - `BleakScanner.discover` with a service UUID found the four boxes with their names; without a filter and only listening it found 23 devices, 15 of them with manufacturer data
 - `BleakScanner.find_device_by_address` found the box

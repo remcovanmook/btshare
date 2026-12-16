@@ -11,11 +11,14 @@
 Both classes use one btshare adapter for the program, joined when it is first needed and left when
 the program ends. configure() chooses the adapter and the name before that.
 
+It works with bleak 0.22 and with bleak 1.0 and later, which differ in what a backend looks like.
+
 What bleak has and this backend has not: descriptors (they are not read or written, apart from
 the one a subscription goes through), and a pairing that a person confirms.
 """
 import asyncio
 import atexit
+import inspect
 import os
 import uuid as _uuid_module
 
@@ -95,7 +98,11 @@ class BleakScannerBtshare(BaseBleakScanner):
         self._seen[device.address] = adv
         if not self.is_allowed_uuid(adv.service_uuids):
             return
-        ble = self.create_or_update_device(device.address, adv.local_name, {"random": device.random}, adv)
+        details = {"random": device.random}
+        if _KEYED:  # bleak 1.0 and later: the key first, by which it knows a device again
+            ble = self.create_or_update_device(device.address, device.address, adv.local_name, details, adv)
+        else:
+            ble = self.create_or_update_device(device.address, adv.local_name, details, adv)
         self.call_detection_callbacks(ble, adv)
 
     async def start(self):
@@ -117,60 +124,74 @@ class BleakScannerBtshare(BaseBleakScanner):
         raise NotImplementedError("give service_uuids when making the scanner")
 
 
-class _Service(BleakGATTService):
-    def __init__(self, handle, uuid):
-        super().__init__(None)
-        self._handle, self._uuid, self._characteristics = handle, uuid, []
+# bleak changed what a backend looks like between its versions 0.22 and 1.0: there a service and a
+# characteristic became classes to fill in, where before a backend made its own. Both are served.
+_FILLED_IN = "handle" in inspect.signature(BleakGATTCharacteristic.__init__).parameters
+_KEYED = "key" in inspect.signature(BaseBleakScanner.create_or_update_device).parameters
 
-    @property
-    def handle(self):
-        return self._handle
+if _FILLED_IN:
+    def _service(handle, uuid):
+        return BleakGATTService(None, handle, uuid)
 
-    @property
-    def uuid(self):
-        return self._uuid
+    def _characteristic(remote, max_write, service):
+        return BleakGATTCharacteristic(remote, remote.handle, remote.uuid, remote.properties, max_write, service)
+else:
+    class _Service(BleakGATTService):
+        def __init__(self, handle, uuid):
+            super().__init__(None)
+            self._handle, self._uuid, self._characteristics = handle, uuid, []
 
-    @property
-    def characteristics(self):
-        return self._characteristics
+        @property
+        def handle(self):
+            return self._handle
 
-    def add_characteristic(self, characteristic):
-        self._characteristics.append(characteristic)
+        @property
+        def uuid(self):
+            return self._uuid
 
+        @property
+        def characteristics(self):
+            return self._characteristics
 
-class _Characteristic(BleakGATTCharacteristic):
-    def __init__(self, remote, max_write):
-        super().__init__(remote, max_write)
+        def add_characteristic(self, characteristic):
+            self._characteristics.append(characteristic)
 
-    @property
-    def service_uuid(self):
-        return self.obj.service_uuid
+    class _Characteristic(BleakGATTCharacteristic):
+        @property
+        def service_uuid(self):
+            return self.obj.service_uuid
 
-    @property
-    def service_handle(self):
-        return self.obj.service_handle
+        @property
+        def service_handle(self):
+            return self.obj.service_handle
 
-    @property
-    def handle(self):
-        return self.obj.handle
+        @property
+        def handle(self):
+            return self.obj.handle
 
-    @property
-    def uuid(self):
-        return self.obj.uuid
+        @property
+        def uuid(self):
+            return self.obj.uuid
 
-    @property
-    def properties(self):
-        return self.obj.properties
+        @property
+        def properties(self):
+            return self.obj.properties
 
-    @property
-    def descriptors(self):
-        return []
+        @property
+        def descriptors(self):
+            return []
 
-    def get_descriptor(self, specifier):
-        return None
+        def get_descriptor(self, specifier):
+            return None
 
-    def add_descriptor(self, descriptor):
-        raise NotImplementedError("this backend has no descriptors")
+        def add_descriptor(self, descriptor):
+            raise NotImplementedError("this backend has no descriptors")
+
+    def _service(handle, uuid):
+        return _Service(handle, uuid)
+
+    def _characteristic(remote, max_write, service):
+        return _Characteristic(remote, max_write)
 
 
 class BleakClientBtshare(BaseBleakClient):
@@ -213,14 +234,15 @@ class BleakClientBtshare(BaseBleakClient):
         services = {}
         for remote in self._client.characteristics:
             if remote.service_handle not in services:
-                services[remote.service_handle] = _Service(remote.service_handle, remote.service_uuid)
+                services[remote.service_handle] = _service(remote.service_handle, remote.service_uuid)
                 self.services.add_service(services[remote.service_handle])
-            self.services.add_characteristic(_Characteristic(remote, lambda: self.mtu_size - 3))
+            self.services.add_characteristic(_characteristic(remote, lambda: self.mtu_size - 3, services[remote.service_handle]))
 
-    async def connect(self, **kwargs):
+    async def connect(self, pair=False, **kwargs):
         if self.is_connected:
             raise BleakError("connected already")
-        await self._connect(self._pair, self._pair)
+        pair = bool(pair) or self._pair  # bleak 1.0 and later say it here; before, it was ours to take at the start
+        await self._connect(pair, pair)
         return True
 
     async def disconnect(self):

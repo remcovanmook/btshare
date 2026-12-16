@@ -116,7 +116,7 @@ async with BleakClient(address, backend=BleakClientBtshare) as client:
 
 The backend joins one adapter for the whole program, the first time it is needed. `btshare.bleak.configure(adapter="hci1")` chooses another one before that. `BleakClient(address, backend=BleakClientBtshare, pair=True)` pairs before it connects.
 
-It was written for bleak 0.22. It does not read or write descriptors.
+It works with bleak 0.22 and with bleak 1.0 and later. It does not read or write descriptors.
 
 Note that installing bleak from a distribution's packages can install and start bluetoothd with it, because the package depends on BlueZ. `pip install bleak` does not.
 

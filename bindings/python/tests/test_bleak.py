@@ -17,7 +17,7 @@ class Backend(unittest.TestCase):
     def test_the_classes_are_complete(self):
         # an abstract method of bleak's that the backend lacks makes these fail
         BleakScannerBtshare(None, None)
-        client = BleakClientBtshare("AA:BB:CC:DD:EE:FF")
+        client = BleakClientBtshare("AA:BB:CC:DD:EE:FF", disconnected_callback=None, timeout=10.0)
         self.assertFalse(client.is_connected)
         self.assertEqual(client.mtu_size, 23)
 
