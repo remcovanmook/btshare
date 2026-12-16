@@ -102,6 +102,13 @@ bts_leave(b);
 
 None of them is published to a package registry yet: they are used from a checkout of this repository.
 
+## Programs written for other stacks
+
+A program written for NimBLE, for ESP-IDF's Bluedroid API or for BTstack can be built for Linux on
+a shared adapter without changes to its source. `compat/` has a layer for each: see
+[compat/README.md](compat/README.md). Each has the LE peripheral (advertising, a GATT server,
+pairing) and scanning, and is checked by building that stack's own examples as they are.
+
 ## Licence
 
 BSD-2-Clause; see [LICENSE](LICENSE). Parts of the code come from [bt-console](https://github.com/remcovanmook/bt-console), by the same author, and are under this licence here.

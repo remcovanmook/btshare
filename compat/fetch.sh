@@ -1,9 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
 # Fetch the headers that the layers are compiled against, and the examples that their checks
-# build: NimBLE as ESP-IDF uses it, and the parts of ESP-IDF itself that are needed. Both are
-# Apache-2.0 and are not copied into btshare: they are fetched at a fixed version into upstream/,
-# which git ignores.
+# build: NimBLE as ESP-IDF uses it, the parts of ESP-IDF itself that are needed, and BTstack.
+# None of it is copied into btshare: it is fetched at a fixed version into upstream/, which git
+# ignores. NimBLE and ESP-IDF are Apache-2.0.
 set -e
 cd "$(dirname "$0")"
 IDF_TAG=v6.1.1
@@ -24,4 +24,13 @@ if [ ! -d upstream/esp-idf/components/bt/porting ]; then
 		components/bt/host/bluedroid/api/include \
 		examples/bluetooth/nimble/common/nimble_peripheral_utils examples/bluetooth/nimble/bleprph \
 		examples/bluetooth/bluedroid/ble/gatt_server/main examples/bluetooth/bluedroid/ble/gatt_server_service_table/main
+fi
+# BTstack is under BlueKitchen's own licence, which allows use for personal benefit only: see
+# compat/btstack/README.md before using it for anything else.
+BTSTACK_TAG=v1.8.3
+if [ ! -d upstream/btstack/src ]; then
+	rm -rf upstream/btstack
+	git clone -q --depth 1 --filter=blob:none --sparse -b "$BTSTACK_TAG" -c advice.detachedHead=false \
+		https://github.com/bluekitchen/btstack upstream/btstack
+	git -C upstream/btstack sparse-checkout set src platform/posix tool example
 fi

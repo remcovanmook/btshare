@@ -222,11 +222,15 @@ struct bts_attempt {
 };
 
 /* One try: a socket, connecting. 0, or -1 with bts_why(). */
+static void link_close(struct bts *b, struct bts_attempt *at);
+
 static int attempt_start(struct bts *b, struct bts_attempt *at)
 {
 	struct epoll_event ev = { .events = EPOLLOUT };
 	int fd, r;
 
+	if (at->transport == BTS_GATT)
+		link_close(b, at);	/* a device has one GATT channel: the one that brought the link up makes way */
 	fd = channel_socket(at->transport, at->security);
 	if (fd < 0)
 		return -1;
@@ -390,7 +394,12 @@ int bts_connect(struct bts *b, const struct bts_target *t)
 		return -1;
 	}
 	at->link_fd = -1;
-	if (at->transport == BTS_L2CAP && !linked_now(b, at->peer))
+	/*
+	 * An L2CAP channel's request and a pairing's are the first packet on a new link, which the
+	 * device may lose: the link first. (An RFCOMM link is classic Bluetooth, and a GATT channel
+	 * that does not pair sends nothing by itself.)
+	 */
+	if ((at->transport == BTS_L2CAP || (at->transport == BTS_GATT && at->pair > 0)) && !linked_now(b, at->peer))
 		link_first(b, at);
 	if (at->link_fd < 0 && proceed(b, at) < 0) {
 		free(at);

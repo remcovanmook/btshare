@@ -156,3 +156,30 @@ Python also ran with asyncio: a connection attempt and a scan in one loop.
 Go and Rust were cross-compiled to static binaries. The Node addon was built against Node 22's headers and ran under Node 20.
 
 Not tested from any module: a pairing window, RFCOMM, and a normal user through the helper.
+
+## Programs for other stacks
+
+Each layer in `compat/` was tested with examples of its stack, built from their own sources. The example ran on the spare adapter, and a GATT client on another machine connected to it.
+
+NimBLE, with ESP-IDF's `bleprph`:
+
+- the example registered its service, got its handles, and advertised
+- the client read the characteristic, wrote it and read the new value back
+- the client subscribed, wrote again, and got the notification that the example sends on a write
+- the example reported the connection, the subscription with its old and new state, and the disconnection
+- the example started advertising again after the disconnection, and a second connection went the same way
+
+Bluedroid, with ESP-IDF's `gatt_server` and `gatt_server_service_table`:
+
+- both examples got their events in the order an ESP32 gives them, and the handles an ESP32 gives (40, 42, 43, and 44, 46, 47 for a second service)
+- `gatt_server`: two services of two applications; reads answered by the program; writes; a subscription arrived as a write of the descriptor, and the example's notification reached the client
+- `gatt_server_service_table`: a service from a table; a value that the stack answers itself was read, written and read back with the new value; a subscription and the notification; a read-only and a write-only characteristic
+
+BTstack, with `gatt_counter`:
+
+- the example's characteristic asks for encryption: without a pairing, the client's read, write and subscription were refused with "insufficient encryption"
+- with a database that does not ask for encryption, and the same source: the client read the counter, wrote it, subscribed, and got the counter that the example sends every second from its timer
+
+Not tested: pairing with any of the three, and scanning from any of the three. An attempt to pair into the spare adapter from the other machine got no answer to the pairing request, three times on one link. The same happened with btshare's own pairing window in place of the layer, so the layers were not what failed, and the cause is open. The earlier record above has a pairing into this adapter that went through on a third attempt.
+
+That attempt found a fault in the library, which is corrected: a GATT client that pairs now brings the link up before the pairing, as a channel does. Before, the pairing request was the first packet on a new link, and trying again ended the link. The GATT client's test with a pairing, against the box, passed again after the change.

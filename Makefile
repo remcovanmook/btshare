@@ -98,6 +98,9 @@ check-nimble: libbtshare.a
 check-bluedroid: libbtshare.a
 	$(MAKE) -C compat/bluedroid check
 
+check-btstack: libbtshare.a
+	$(MAKE) -C compat/btstack check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
