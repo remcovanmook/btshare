@@ -6,14 +6,17 @@ The kernel already lets programs share most of an adapter. What is missing is a 
 
 ## State
 
-This is the start. The library can:
+The library is young and has been tested on one kernel and one adapter. It can:
 
 - **Join** an adapter: switch it on, load the stored pairing keys into the kernel, and clean up after programs that exited without leaving.
-- **Add and remove advertisements.** Each program gets a slot of its own. The library keeps an advertisement on air: it adds it again after a device has connected, after another program removed it, and after the adapter was switched off and on. The program is told when its advertisement is up or down.
-- **Leave**: remove what the program added.
+- **Advertise.** Each program gets a slot of its own, and the library keeps the advertisement on air.
+- **Scan**, by listening all the time or by asking devices actively. Any number of programs can scan at once.
+- **Listen** on an L2CAP PSM or an RFCOMM channel, and **connect** to another device. A request that the other device lost is made again.
+- **Pair**: open a window in which other devices can pair with the machine, or pair with a device before connecting to it. The keys are stored in one place for all programs.
+- **Offer RFCOMM services** that other devices can find (SDP), and **GATT services**. One of the programs answers for all of them, and another takes over when it goes.
 - **Work without root**, for the members of one group, through a small helper.
 
-Scanning, listening, connecting, SDP and GATT are designed but not built.
+[docs/DESIGN.md](docs/DESIGN.md) lists what is missing and what is untested.
 
 ## Building
 
@@ -42,6 +45,12 @@ To advertise a name, and accept connections:
 
 ```bash
 sudo ./btshare advertise myprogram hci0 my-name connectable
+```
+
+To print the devices nearby, asking each for its name:
+
+```bash
+sudo ./btshare scan myscanner hci0 active
 ```
 
 Do not use btshare on an adapter that bluetoothd manages. bluetoothd does not follow btshare's rules, and nothing in btshare checks for it yet.

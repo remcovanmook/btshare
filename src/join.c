@@ -90,7 +90,7 @@ static int find_adapter(struct bts *b, const char *want)
 	return -1;
 }
 
-static int set_on(struct bts *b, unsigned op, const char *what)
+int bts_set_on(struct bts *b, unsigned op, const char *what)
 {
 	uint8_t on = 1, rsp[4];
 	size_t n;
@@ -103,6 +103,21 @@ static int set_on(struct bts *b, unsigned op, const char *what)
 	else if (st)
 		bts_fail(EIO, "the adapter does not switch %s on%s", what, op == OP_SET_POWERED ? " (rfkill?)" : "");
 	return st ? -1 : 0;
+}
+
+/* Every stored key into the kernel: at the join, and before each connection (another program may have replaced the list). */
+int bts_load_keys(struct bts *b)
+{
+	int fd;
+
+	if (!b->helped)
+		return bts_keys_load(b);
+	/* the helper loads them: this program cannot read the key files */
+	fd = bts_helper("join", b->index, &b->n_keys);
+	if (fd < 0)
+		return -1;
+	close(fd);
+	return 0;
 }
 
 /*
@@ -118,24 +133,18 @@ int bts_setup(struct bts *b)
 		bts_fail(EIO, "the kernel does not answer for adapter hci%d", b->index);
 		return -1;
 	}
-	if (b->keys_loaded) {
+	if (b->keys_loaded)
 		b->keys_loaded = 0;	/* by the helper, a moment ago */
-	} else if (b->helped) {	/* the helper loads them: this program cannot read the key files */
-		int fd = bts_helper("join", b->index, &b->n_keys);
-
-		if (fd < 0)
-			return -1;
-		close(fd);
-	} else if (bts_keys_load(b) < 0)
+	else if (bts_load_keys(b) < 0)
 		return -1;
 	/* one that the adapter has not got is not needed: an LE-only adapter has no simple pairing */
-	if ((supported & SET_SSP) && !(b->settings & SET_SSP) && set_on(b, OP_SET_SSP, "simple pairing") < 0)
+	if ((supported & SET_SSP) && !(b->settings & SET_SSP) && bts_set_on(b, OP_SET_SSP, "simple pairing") < 0)
 		return -1;
-	if ((supported & SET_LE) && !(b->settings & SET_LE) && set_on(b, OP_SET_LE, "LE") < 0)
+	if ((supported & SET_LE) && !(b->settings & SET_LE) && bts_set_on(b, OP_SET_LE, "LE") < 0)
 		return -1;
-	if ((supported & SET_SC) && !(b->settings & SET_SC) && set_on(b, OP_SET_SC, "Secure Connections") < 0)
+	if ((supported & SET_SC) && !(b->settings & SET_SC) && bts_set_on(b, OP_SET_SC, "Secure Connections") < 0)
 		return -1;
-	if (!(b->settings & SET_POWERED) && set_on(b, OP_SET_POWERED, "the adapter") < 0)
+	if (!(b->settings & SET_POWERED) && bts_set_on(b, OP_SET_POWERED, "the adapter") < 0)
 		return -1;
 	return 0;
 }
@@ -343,8 +352,15 @@ void bts_leave(struct bts *b)
 
 	if (!b)
 		return;
+	bts_gatt_drop(b);	/* first: it hands the GATT server's place to another program, with what is connected */
+	bts_connect_drop(b);
 	while (b->items)
 		bts_remove(b->items);
+	free(b->gatt);
+	b->gatt = NULL;
+	bts_pair_drop(b);
+	bts_sdp_drop(b);
+	free(b->reports);
 	if (b->watch >= 0)
 		close(b->watch);
 	if (b->timer >= 0)
@@ -388,6 +404,9 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 {
 	uint32_t now;
 
+	/* the socket hears every adapter of the machine: only ours counts */
+	if (ev != EV_INDEX_ADDED && (int)index != b->index)
+		return;
 	switch (ev) {
 	case EV_INDEX_REMOVED:
 		if ((int)index == b->index) {
@@ -411,6 +430,9 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 		break;
 	default:
 		bts_advert_event(b, ev, p, n);
+		bts_scan_event(b, ev, p, n);
+		bts_connect_event(b, ev, p, n);
+		bts_pair_event(b, ev, p, n);
 		break;
 	}
 }
@@ -418,11 +440,15 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 int bts_dispatch(struct bts *b)
 {
 	static const enum bts_adapter_state order[] = { BTS_ADAPTER_GONE, BTS_ADAPTER_BACK, BTS_ADAPTER_OFF, BTS_ADAPTER_ON };
-	int r = bts_mgmt_read(b);
+	int r;
 	struct bts_item *it;
 	unsigned pending, handled = 0;
 	uint8_t addr[6];
 	size_t i;
+
+	/* each event by itself, so that the devices of a scan reach the program before the queue is full */
+	while ((r = bts_mgmt_read_one(b)) > 0)
+		bts_scan_deliver(b);
 
 	/* an adapter has appeared while ours was gone: is it ours? */
 	while (b->n_added) {
@@ -449,9 +475,18 @@ int bts_dispatch(struct bts *b)
 			if (fresh & (1u << BTS_ADAPTER_GONE | 1u << BTS_ADAPTER_BACK))
 				bts_watch_close(b);	/* it may have another number now */
 			bts_advert_again(b);
+			bts_scan_again(b, !!(fresh & (1u << BTS_ADAPTER_GONE | 1u << BTS_ADAPTER_BACK)));
 		}
 		bts_advert_work(b);
+		bts_scan_work(b);
+		bts_listen_work(b);
+		bts_pair_work(b);
+		bts_sdp_work(b);
+		bts_gatt_work(b);
+		bts_connect_work(b);
+		bts_arm(b);
 	} while (b->pending & ~handled);
+	bts_scan_deliver(b);
 
 	pending = b->pending;
 	b->pending = 0;

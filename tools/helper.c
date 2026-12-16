@@ -5,10 +5,14 @@
  *   btshare-helper join N     make the directories, load the keys of adapter hciN into the
  *                             kernel, and pass a management socket that may change things
  *   btshare-helper watch N    pass the socket that watches hciN's answers about advertising
+ *   btshare-helper sdp N      pass a listener on hciN's SDP channel, if no program has it
+ *   btshare-helper store N    store the keys of a pairing, which are sent over the socket
+ *   btshare-helper forget N ADDRESS   remove a device's keys
  *
  * The socket is passed over file descriptor 3, which the library sets up. The helper is
  * installed setuid root and executable by one group: those who may run it may use Bluetooth,
- * and nothing else of root's. It takes one number from its caller, and no file names. The
+ * and nothing else of root's. It takes a number from its caller, and for two actions a device's
+ * address or its keys; no file names. The
  * directories it makes are for the group of its own file.
  */
 #define _GNU_SOURCE
@@ -17,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -43,7 +48,7 @@ int main(int argc, char **argv)
 	for (fd = 0; fd < 3; fd++)
 		if (fcntl(fd, F_GETFD) < 0 && open("/dev/null", O_RDWR) != fd)
 			return 1;
-	if (argc != 3 || (n = strtol(argv[2], &end, 10), *end || end == argv[2] || n < 0 || n > 0xfffe)) {
+	if (argc < 3 || argc > 4 || (argc == 4) != !strcmp(argv[1], "forget") || (n = strtol(argv[2], &end, 10), *end || end == argv[2] || n < 0 || n > 0xfffe)) {
 		fprintf(stderr, "btshare-helper: this is run by programs that use btshare, not by hand\n");
 		return 2;
 	}
@@ -54,7 +59,7 @@ int main(int argc, char **argv)
 			return fail("the socket for the adapter's answers");
 		return 0;
 	}
-	if (strcmp(argv[1], "join"))
+	if (strcmp(argv[1], "join") && strcmp(argv[1], "store") && strcmp(argv[1], "forget") && strcmp(argv[1], "sdp"))
 		return 2;
 
 	b.index = (int)n;
@@ -67,7 +72,30 @@ int main(int argc, char **argv)
 	snprintf(b.key_dir, sizeof(b.key_dir), "%s", KEY_DIR);
 	if (stat("/proc/self/exe", &self) < 0)
 		return fail("/proc/self/exe");
-	if (bts_dirs(&b, RUN_DIR, (long)self.st_gid) < 0 || bts_keys_load(&b) < 0)
+	if (!strcmp(argv[1], "sdp")) {
+		fd = bts_sdp_socket(b.addr);
+		return fd >= 0 && bts_send_fd(3, fd, 0) == 0 ? 0 : 1;	/* taken: another program is the server */
+	}
+	if (bts_dirs(&b, RUN_DIR, (long)self.st_gid) < 0)
+		return fail("the directories");
+	if (!strcmp(argv[1], "store") || !strcmp(argv[1], "forget")) {
+		struct bts_newkeys k;
+		uint8_t device[6];
+		char name[18];
+		int r;
+
+		if (argv[1][0] == 's')
+			r = recv(3, &k, sizeof(k), 0) == (ssize_t)sizeof(k) ? bts_keys_store(b.run, KEY_DIR, b.addr_s, &k) : -1;
+		else if (bts_addr_parse(argv[3], device) == 0) {
+			bts_addr_str(name, device);	/* our own spelling of it, for the file's name */
+			r = bts_keys_forget(b.run, KEY_DIR, b.addr_s, name);
+		} else
+			r = -1;
+		if (r < 0)
+			fail(argv[1]);
+		return send(3, &r, sizeof(r), MSG_NOSIGNAL) == (ssize_t)sizeof(r) && r == 0 ? 0 : 1;
+	}
+	if (bts_keys_load(&b) < 0)
 		return fail("the join");
 	if (bts_send_fd(3, b.mgmt, b.n_keys) < 0)
 		return fail("passing the socket");

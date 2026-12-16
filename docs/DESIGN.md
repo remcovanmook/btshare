@@ -6,7 +6,7 @@ The document has three parts:
 
 - **What the kernel does.** Each statement there was tested with two or three programs on one adapter. The test setup is at the end.
 - **The rules.** They follow from the test results.
-- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining, leaving, advertisements and the helper for programs that are not root are built and tested; the rest is not.
+- **Coordination through `/run`** and **the library's interface.** These began as a design and are now built and tested, except where a section says otherwise. "Open points" lists what is missing.
 
 The intention is that a program gets all of this from a library, and does not implement the rules itself.
 
@@ -19,7 +19,7 @@ The intention is that a program gets all of this from a library, and does not im
 | Management socket | Any number of programs can open it. Every program receives every event. |
 | Scan results | A scan started by one program reports its devices to all programs. |
 | Links | A second program can open a channel on a link that another program made. The link stays up until the last channel closes, and goes down about two seconds later. |
-| L2CAP PSMs, RFCOMM channels | Each program listens on its own. The kernel refuses a second listener on the same number. |
+| L2CAP PSMs, RFCOMM channels | Each program listens on its own. The kernel refuses a second listener on the same number. A listener goes on working after the adapter was unplugged and plugged in. Listening and connecting need no rights. |
 | SDP server (PSM 1) | The kernel refuses a second listener. |
 | GATT client | The kernel allows one program to hold the ATT channel to a given device. A second program gets "Device or resource busy". Other channels to that device still work. |
 
@@ -29,11 +29,14 @@ The intention is that a program gets all of this from a library, and does not im
 |---|---|
 | Starting a scan | While a scan runs, a second start is refused as busy. |
 | Stopping a scan | Any program can stop a scan that another program started. |
+| The end of a scan | A scan that a program starts ends by itself after about ten seconds. It asks each device for its scan response, which is where a device's name often is. |
+| Scan filters and what they filter | A filter keeps the adapter listening for as long as the filter exists. On an adapter that does not filter by itself, the kernel then reports every advertisement to every program, whatever the filters say: a filter that matched nothing still brought every device. Listening does not ask for scan responses, so few devices come with a name (2 of 20 in the test, against 7 of 22 in a ten-second scan). |
+| What a filter survives | A power cycle: the adapter listens again when it is on. Not the unplugging of the adapter. |
 | Advertising | The adapter has a small number of slots. Two programs each added an advertisement and both went on air. A program that adds to a slot that is in use replaces the other program's advertisement, and the other program is not told. "Remove all" removes everyone's, and they are told. |
 | The list of slots in use | It cannot be relied on. The kernel leaves out every slot whose number is higher than the count of slots in use: a single advertisement in slot 2 is on air and not in the list. |
 | The number of slots | The kernel said four for the test adapter. The adapter itself refused the fourth advertisement. The kernel accepted it all the same and reported nothing. |
 | Connectable | If the adapter's "connectable" setting is on, every advertisement is connectable, also one that was added as not connectable. |
-| Scan filters (advertisement monitors) | Each program can add its own. Any program can remove another's. |
+| Scan filters (advertisement monitors) | Each program can add its own. Any program can remove another's. A filter outlives the program that added it. |
 | Settings | Power, bondable, connectable and the rest are one set for the adapter. Any program can change them. The others are told. |
 | Keys | A program cannot add one key. It can only load a whole list, which replaces what the kernel had. Loading does not disturb a link that is up. |
 | Power off | Any program can switch the adapter off. The others are told. The kernel keeps the keys. |
@@ -42,6 +45,10 @@ The intention is that a program gets all of this from a library, and does not im
 | GATT server | The kernel accepts several listeners on the ATT channel. Every new connection goes to the program that started listening last, whatever address it listens on. When that one closes, connections go to the one before it. |
 | Advertising after a connection | A device that connects through an advertisement ends it. The kernel does not start it again after the disconnect (it tries to start slot 0 instead), and no event reports this. The slot still exists, and adding the advertisement again starts it, also while the device is still connected. |
 | Power off | The kernel removes every advertisement and tells the programs. |
+
+### Not the kernel's doing, but met in every test
+
+A device can lose the first request on a new link. It happened to channel requests, to pairings and to GATT requests, in both directions between the two adapters of the test machine. The box in the tests (Linux 6.1, a USB adapter) did so nearly every time for a channel without encryption: its kernel logged "ACL packet for unknown connection handle" and never answered. The link is up then, and the program that asked waits until the kernel gives up, which takes far longer than anyone would wait. A second request on the same link is answered at once. A request for an encrypted channel was not lost, because the link is encrypted first and that takes long enough.
 
 ### Not shared at all
 
@@ -62,11 +69,12 @@ A program that follows these rules can run next to any other program that follow
 5. **Load every key in the directory, never a part.** A program that needs keys in the kernel loads all of them, because a load replaces the kernel's list. It does this before each connection, because another program may have replaced the kernel's list in the meantime.
 6. **Take the directory's lock** while loading keys and while pairing and storing a new key. Without the lock, a load that started before a pairing ended would drop the new key from the kernel.
 7. **Answer only your own pairing.** The program that starts a pairing answers the confirmation request for that device and stores its keys. No program answers for a device it did not ask to pair with.
-8. **If a scan is refused as busy, listen to the scan that is running.** Never stop a scan that another program started.
+8. **If a scan is refused as busy, listen to the scan that is running.** Never stop a scan, also not your own: it ends by itself, and another program may be waiting for its results. Filter what you receive yourself, because the kernel may report everything.
 9. **For an advertisement, claim a slot first** (see below), from the highest number down. Programs that do not follow these rules start at slot 1. Never use "remove all". Remove your own slot before exiting.
 10. **Keep your advertisement up yourself.** Add it again when a device has connected through it, when another program removed it, when the adapter refused it and when the adapter was switched on again. The kernel's answer to adding one says only that it noted the slot; whether the adapter took it shows in the traffic between the kernel and the adapter.
 11. **Claim your scan filters and remove only your own.** Remove them before exiting.
 12. **Close your channels; never disconnect the device.** The kernel ends the link when nobody uses it.
+13. **When a link is up and a channel's request has no answer after a few seconds, close the channel and ask again.** The request was lost on the way.
 
 ## Who may use Bluetooth
 
@@ -102,7 +110,8 @@ The rules above need a few facts that the kernel does not keep: who owns an adve
     monitor/<handle>   claims: one per scan filter
     sdp/<name>         one SDP record per file
     gatt/<name>        the description of one program's GATT services
-    peer/<name>        one socket per program
+    peer/<name>        one socket per program that has a GATT service
+    gatt-holder        claim: this program serves GATT
 ```
 
 The directory is named after the adapter's address, because the kernel can give an adapter a new number after a USB reset.
@@ -114,7 +123,7 @@ A claim is a file that a program creates with "fail if it exists" and then keeps
 - Creating the file is atomic, so two programs cannot claim the same advertising slot.
 - The kernel releases the lock when the program exits, also when it crashes. A claim file whose lock is free belongs to a program that is gone. The program that notices this removes the file and what the claim stood for: the advertisement in that slot, or that scan filter.
 
-The `pairing` claim says which program answers confirmation requests and stores the keys while a pairing is under way or a pairing window is open. Programs without the claim ignore those requests.
+The `pairing` claim says which program answers confirmation requests and stores the keys while a pairing is under way or a pairing window is open. Programs without the claim ignore those requests. The holder of the claim switches the adapter's "bondable" setting on, and puts it back as it was when it lets go of the claim.
 
 ### Roles: SDP server and GATT server
 
@@ -131,7 +140,7 @@ For SDP the kernel enforces a single listener, so step 1 decides the election by
 
 ### SDP
 
-An SDP record does not change while a program runs. Each program writes its record to a file in `sdp/` and removes it before exiting. The holder serves all the files and reads the directory again when it changes. The file is a claim like the others: the program keeps it locked, so a record whose owner has gone can be recognised and removed.
+An SDP record does not change while a program runs. Each program writes its record to a file in `sdp/` and removes it before exiting. The holder serves all the files and reads the directory again for each device that asks. A program that is not root cannot listen on PSM 1; the helper opens that listener for it. The file is a claim like the others: the program keeps it locked, so a record whose owner has gone can be recognised and removed.
 
 ### GATT
 
@@ -152,13 +161,13 @@ Because the owners listen and the holder connects:
 - If an owner has gone, its socket no longer answers and the lock on its file in `gatt/` is free. The holder removes its services from the table and tells the connected devices that the table has changed.
 - On a machine with one program that publishes GATT services, that program is holder and owner at once, and nothing is forwarded.
 
-**Handles.** A device may remember the handles of a service (macOS does for a paired device). The handles that a service was given are therefore kept on disk, next to the keys, so that every holder builds the same table.
+**Handles.** A device may remember the handles of a service (macOS does for a paired device). Each service gets a block of 32 handles whose place comes from the name of its file, which is the program's name and a number. So a service is at the same handles whichever program is the holder, and whatever other services exist, for as long as its program keeps its name. When the table changes, the holder tells the connected devices that asked to be told (Service Changed).
 
 ### The peer socket as a control channel
 
-The socket in `peer/` is not only for GATT values. It is the one place where the programs on an adapter can talk to each other, so it also carries the messages they need to work together:
+The socket in `peer/` is not only for GATT values. It is the one place where the programs on an adapter can talk to each other, so it can also carry the messages they need to work together. Of the four below, handing over the GATT holder's place is built; the other three are not:
 
-- **Handing over a role.** A holder that is about to exit says so to the next program and passes it the listening socket and the sockets of the links that are up, together with what it knows about each link (its MTU, its subscriptions). A Unix socket can carry open sockets from one process to another. The devices that are connected notice nothing. This was tested: a device's next request on the same link was answered by the second program, and so was a new connection on the listening socket that was passed.
+- **Handing over a role.** A holder that is about to exit says so to the next program and passes it the listening socket and the sockets of the links that are up, together with what it knows about each link (its MTU, its subscriptions). A Unix socket can carry open sockets from one process to another. The devices that are connected notice nothing. The claim is let go just before the sockets are sent, and the program that receives them takes it.
 - **Keys changed.** A program that stored a new key tells the others, so that each can load the list again.
 - **Asking before a change that affects everyone**, such as switching the adapter off. The others can close their links first, or say that they are busy.
 - **Status.** A tool can ask each program what it has claimed and published.
@@ -167,7 +176,7 @@ A program that only connects out does not need a socket. It follows the rules an
 
 ## The library's interface
 
-This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` has the ones that exist: so far `bts_join`, `bts_leave`, `bts_add` and `bts_remove` for advertisements, and the two for the event loop.
+This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with `bts_forget` and the two for the event loop.
 
 ```c
 struct bts;        /* an adapter that this program has joined */
@@ -181,12 +190,15 @@ void        bts_leave(struct bts *b);
 struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
 void             bts_remove(struct bts_item *item);
 
-/* connect and disconnect */
+/* connect and disconnect: the target names a function that gets the socket */
 int  bts_connect(struct bts *b, const struct bts_target *target);
 void bts_disconnect(struct bts *b, int fd);
 
-/* notify: a new value of something that was added, for the devices that asked for it */
-int  bts_notify(struct bts_item *item, const void *data, size_t length);
+/* notify: a new value of a GATT characteristic, for the devices that subscribed */
+int  bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned length);
+
+/* forget the pairing with a device */
+int  bts_forget(struct bts *b, const char *address);
 
 /* the program's event loop */
 int  bts_fd(struct bts *b);
@@ -214,11 +226,11 @@ If the adapter is unplugged and comes back, also under another number, the libra
 | Kind | What the program gives | What the library does |
 |---|---|---|
 | Advertisement | The data, and whether devices may connect | Claims a slot, adds the advertisement, adds it again after a connection |
-| Scan | A filter and a function to call for each device found | Adds a scan filter, or starts a scan, or listens to one that is running |
-| Listener | An L2CAP PSM or an RFCOMM channel (or "pick a free one"), the security it requires, and a function to call with each new connection | Listens, and passes each accepted socket to the program |
-| RFCOMM service | A listener, plus a service UUID and name | Also publishes the SDP record, and stands for the SDP server role |
-| GATT service | The services and characteristics, and functions for read and write | Publishes the description, opens the peer socket, and stands for the GATT server role |
-| Pairing window | A duration, and optionally a function that decides on each request | Takes the pairing claim, switches bondable on for that time, answers requests and stores the keys |
+| Scan | A filter, whether to ask devices actively, and a function to call for each device found | To listen: adds a scan filter and claims it. To ask: starts a ten-second round whenever none is running, or uses the one that is. It filters the reports itself, and gives a device to the program when it is first heard and when its data changes |
+| Listener | An L2CAP PSM or an RFCOMM channel (or "pick a free one"), the security it requires, and a function to call with each new connection | Listens, and passes each accepted socket to the program. For RFCOMM it switches the adapter's "connectable" setting on. Over LE the program also adds a connectable advertisement, or no device can reach the listener |
+| RFCOMM service | An RFCOMM listener with a service UUID and name | Also publishes the SDP record, and stands for the SDP server role |
+| GATT service | A service UUID, up to eight characteristics, and functions for read, write and "a device subscribed" | Publishes the description, opens the peer socket, and stands for the GATT holder's place |
+| Pairing window | A duration, optionally a function that decides on each device, and one that hears how it went | Takes the pairing claim, switches bondable on for that time, answers requests and stores the keys |
 
 Whether the program is the holder of a role is not visible to it. Its read and write functions are called in the same way in both cases.
 
@@ -226,13 +238,17 @@ Whether the program is the holder of a role is not visible to it. Its read and w
 
 ### Notify
 
-`bts_notify` sends a new value to the devices that subscribed to it. It is for a GATT characteristic, and for whatever else gets values of its own later.
+`bts_notify` sends a new value of a GATT characteristic to the devices that subscribed to it. A program that is not the holder sends it to the holder over its peer socket.
 
 ### Connect and disconnect
 
-`bts_connect` opens a channel to another device and returns a socket. The target names the device, the kind of channel (an L2CAP PSM, an RFCOMM channel or the GATT channel) and the security wanted. The library loads the keys first. If the target asks for it and there is no key for the device, it pairs first, under the pairing claim.
+`bts_connect` starts opening a channel to another device. The target names the device, the kind of channel (an L2CAP PSM, an RFCOMM channel or the GATT channel), the security wanted, and a function for the result. The library loads the keys first. The result comes later, when the program runs its event loop: the channel's socket, or a failure with its reason.
+
+The result comes through a function, and not as a socket that is still connecting, so that the library can ask again when a request was lost (rule 13). The program does not see that.
 
 The socket is an ordinary kernel socket. The program reads, writes and polls it itself, and the library is not in the path of the data.
+
+A target can ask for a pairing first. The library then takes the pairing claim, pairs with the device ("just works": nobody confirms a number), stores the keys and opens the channel. If the devices are paired already, the kernel says so at once. A pairing that has not ended after five seconds is cancelled and made again, up to three times, for the same reason as rule 13.
 
 `bts_disconnect` closes the socket. The kernel ends the link when no program has a channel on it any more. There is no call that ends a link.
 
@@ -246,14 +262,15 @@ The library starts no threads and never blocks. `bts_fd` gives one file descript
 
 - **A GATT client.** `bts_connect` gives the raw GATT channel. Discovering services and reading characteristics is a layer above. The kernel gives the GATT channel to one program per device, so two programs cannot both be GATT clients of the same device.
 - **Changing settings** such as the adapter's name. These are one per adapter, and the rules say to leave them alone.
-- **Removing a pairing.** It needs a call of its own, because it also has to tell the other programs.
+- **Pairings that a person confirms.** Every pairing is "just works".
 
 ## What this does not solve
 
 - **A holder that crashes takes the live GATT sessions with it.** The ATT channel of a link belongs to the holder's process. A handover (above) avoids the loss; a crash cannot. In the tests a crash had one of two results:
   - The device had only the GATT channel open. The link went down about four seconds after the crash. The device connected again and reached the new holder.
   - The device also had another program's channel open. The link stayed up, and GATT on it stayed dead: the device's requests got no answer from the new holder, and the device could not open the GATT channel again on that link. It works again only after the link has gone down. A new holder that took over after a crash may have to disconnect such devices, which is the one exception to rule 12.
-- **Accepting a pairing needs a running program.** A device can only pair with the machine while some program holds the `pairing` claim.
+- **Accepting a pairing needs a running program.** A device can only pair with the machine while some program has a pairing window open.
+- **Finding a service takes a running program too.** SDP and GATT are answered by one of the programs that have something to offer. When the last of them leaves, nothing answers.
 - **A program that ignores the rules can still break the others.** The kernel does not check who a slot, a filter or a scan belongs to, and anyone who can write in the directory can publish a service.
 
 ## Where btconsole and btclient stand
@@ -276,12 +293,27 @@ btclient:
 
 ## Open points
 
+Not built:
+
+- **The other messages on the peer socket**: telling the other programs that keys changed, asking before a change that affects everyone, and status. Programs load the keys before each connection, so the first is not needed for that.
+- **The GATT database hash and "robust caching".** A device that remembers handles across connections is told of a change only while it is connected.
+- **GATT indications**, and long writes in parts.
+- **A check for bluetoothd.** bluetoothd follows none of these rules. A machine either runs bluetoothd or uses this model, and nothing stops a join next to it.
+- **A GATT client**, and scanning for classic Bluetooth devices.
+
+Not tested:
+
+- **Other kernels and adapters.** Everything is from one kernel (6.1) and one adapter.
+- **Adapters without the newer advertising commands.** The library has a path for them.
+- **Adapters that filter advertisements themselves.** There the kernel passes a scan's filter on to the adapter, and it is narrower than the library's: the value is looked for at the start of a field only.
+- **macOS, iOS, Android and Windows as the device at the other end.** The device in the GATT and pairing tests was a test program on a second adapter; SDP was read with BlueZ's `sdptool` from another machine.
+- **A holder crash with a device that has another channel open**, with the library: the kernel tests showed that GATT stays dead on such a link, and the library does not disconnect it.
+
+To decide:
+
 - **The shared key directory.** The library uses `/var/lib/btshare` and also reads `/var/lib/bluetooth`. The second is the obvious place for everything, but some systems start bluetoothd when they find a pairing there (the ESP32-S31 Linux image does).
-- **The formats** of the files in `sdp/` and `gatt/`, and the messages on the peer socket.
-- **bluetoothd.** It follows none of these rules. A machine either runs bluetoothd or uses this model.
-- **Adapters without the newer advertising commands.** The library has a path for them, and it is untested: the test adapter has the newer ones.
-- **The helper as a setuid program.** It takes one number from its caller and no file names, but it has had no review by anyone else.
-- **Whether a running scan ends by itself** when the program that started it has exited. In the test it was still running three seconds later.
+- **The times.** Three seconds before a channel is asked for again, five before a pairing is. Real answers come much sooner.
+- **The helper as a setuid program.** It takes a number from its caller, and for two of its actions a device's address or the keys of a pairing; no file names. It has had no review by anyone else.
 
 ## How the kernel's behaviour was tested
 
@@ -315,6 +347,64 @@ A second adapter in the same machine listened, with a scan filter so that the ke
 - a fifth program was refused, with every slot claimed
 - a program was killed: its advertisement stayed on air until the next program joined, and was gone after that
 - after the programs had left, nothing was heard
+
+## How scanning was tested
+
+- one program listened for everything and one for the service of `btconsole serve`: the first reported 22 devices in six seconds, the second the four boxes that were in range
+- a third program asked actively for the same service: it got the four boxes with their names, in six reports over thirteen seconds
+- another program switched the adapter off and on: the scans reported "down", then "up", and went on
+- the adapter's USB driver was unbound and bound: the scans reported "down" and "up", and the filter was in the kernel again with its claim
+- two listening programs were killed: their filters stayed in the kernel until the next program joined, and were gone after that
+- an ordinary user, through the helper, ran the active scan with the same result
+
+## How listening and connecting were tested
+
+The device at the other end was the `btconsole serve` on the second adapter, or a plain socket there.
+
+- two programs listened, one of them an ordinary user, and got PSMs 0x80 and 0x81; a third was refused a number that was taken
+- a device connected to both listeners and got back what it sent
+- two RFCOMM listeners got channels 1 and 2 (no device connected to them: that needs a pairing)
+- a listener accepted a connection after the adapter's USB driver had been unbound and bound
+- with a key from a pairing in the key directory and none in the kernel, a program connected to the box's console over an encrypted L2CAP channel and over RFCOMM, and got its login prompt; an ordinary user did the same
+- without the key file the connection failed, with "could not be encrypted"
+- a PSM where nothing listens was reported as refused, after four seconds: the first request was lost and the second answered
+- an address that is no device was reported as not answering, after thirty seconds
+- two programs asked for the GATT channel to one device: the second was told that another program has it, while a third program opened the console channel on the same link
+- an unencrypted channel to a plain listener: three of three connected on the second request, about four seconds each, and data went both ways
+
+## How pairing was tested
+
+The box was the `btconsole serve` on the second adapter.
+
+- a connection that asks for a pairing, with the box not in pairing mode: refused, in five seconds, and "bondable" was off again afterwards
+- with the box in pairing mode: paired, the keys stored, and the console's login prompt came over the encrypted channel
+- again: paired already, and connected
+- RFCOMM to the box with the link key that the LE pairing had brought along
+- `bts_forget`: the key file was gone, and an encrypted connection failed
+- an ordinary user did the same through the helper; the key file it caused belongs to root and the user cannot read it
+- with a pairing window open, a second program that wanted one was refused
+- a device paired with this machine through the window, on its third attempt (the first two were lost on the way), and then used an encrypted L2CAP listener and an encrypted RFCOMM listener
+- the window closed after its time, and "bondable" was off again
+
+A fault this found: the management socket delivers the events of every adapter in the machine, and the library took the other adapter's keys for its own. It looks at its own adapter's events only now.
+
+## How SDP was tested
+
+Read with BlueZ's `sdptool` from another machine.
+
+- two programs, one an ordinary user, each offered an RFCOMM service: both records were found, with their names and channels
+- the program that served was killed: within seconds the other one served, through a listener that the helper opened, and its own record was the only one left
+
+## How GATT was tested
+
+The device was a test program on the second adapter that speaks ATT.
+
+- two programs, root and an ordinary user, each offered a service: the device found both over one connection
+- it read the holder's own value and the other program's, wrote the other program's and read it back
+- it subscribed to a counter in each and got notifications from both
+- the holder left: the device stayed connected, read the other program's value on the same connection, and went on getting its notifications; it was told that the table had changed, and found one service
+- a third program came: the device was told, found its service, and read its value, passed on by a holder that is an ordinary user to an owner that is root
+- the holder was killed: the device's connection broke, the third program became the holder, and the device connected again and read its value
 
 ## How the helper was tested
 

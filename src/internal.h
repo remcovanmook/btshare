@@ -12,7 +12,11 @@
 #ifndef AF_BLUETOOTH
 #define AF_BLUETOOTH		31
 #endif
+#define BTPROTO_L2CAP		0
 #define BTPROTO_HCI		1
+#define BTPROTO_RFCOMM		3
+#define SOL_BLUETOOTH		274
+#define BT_SECURITY		4
 #define HCI_DEV_NONE		0xffff
 #define HCI_CHANNEL_RAW		0
 #define HCI_CHANNEL_CONTROL	3	/* the management API */
@@ -31,6 +35,25 @@ struct sockaddr_hci {
 	unsigned short hci_channel;
 };
 
+struct bt_security {
+	uint8_t level;
+	uint8_t key_size;
+};
+
+struct sockaddr_l2 {
+	sa_family_t l2_family;
+	unsigned short l2_psm;		/* little-endian */
+	uint8_t l2_bdaddr[6];
+	unsigned short l2_cid;		/* little-endian */
+	uint8_t l2_bdaddr_type;
+};
+
+struct sockaddr_rc {
+	sa_family_t rc_family;
+	uint8_t rc_bdaddr[6];
+	uint8_t rc_channel;
+};
+
 #define BDADDR_BREDR		0
 #define BDADDR_LE_PUBLIC	1
 #define BDADDR_LE_RANDOM	2
@@ -39,9 +62,18 @@ struct sockaddr_hci {
 #define OP_READ_INDEX_LIST	0x0003
 #define OP_READ_INFO		0x0004
 #define OP_SET_POWERED		0x0005
+#define OP_SET_CONNECTABLE	0x0007
+#define OP_SET_BONDABLE		0x0009
 #define OP_SET_SSP		0x000b
+#define OP_SET_IO_CAPABILITY	0x0018
+#define OP_PAIR_DEVICE		0x0019
+#define OP_CANCEL_PAIR_DEVICE	0x001a
+#define OP_UNPAIR_DEVICE	0x001b
+#define OP_USER_CONFIRM_REPLY	0x001c
+#define OP_USER_CONFIRM_NEG	0x001d
 #define OP_SET_LE		0x000d
 #define OP_LOAD_LINK_KEYS	0x0012
+#define OP_GET_CONNECTIONS	0x0015
 #define OP_LOAD_LTKS		0x0013
 #define OP_SET_SC		0x002d
 #define OP_LOAD_IRKS		0x0030
@@ -50,6 +82,8 @@ struct sockaddr_hci {
 #define OP_REMOVE_ADVERTISING	0x003f
 #define OP_ADD_EXT_ADV_PARAMS	0x0054
 #define OP_ADD_EXT_ADV_DATA	0x0055
+#define OP_START_DISCOVERY	0x0023
+#define OP_ADD_ADV_MONITOR	0x0052
 #define OP_REMOVE_ADV_MONITOR	0x0053
 
 #define EV_CMD_COMPLETE		0x0001
@@ -57,10 +91,22 @@ struct sockaddr_hci {
 #define EV_INDEX_ADDED		0x0004
 #define EV_INDEX_REMOVED	0x0005
 #define EV_NEW_SETTINGS		0x0006
+#define EV_NEW_LINK_KEY		0x0009
+#define EV_NEW_LTK		0x000a
+#define EV_DEVICE_CONNECTED	0x000b
+#define EV_USER_CONFIRM_REQUEST	0x000f
+#define EV_AUTH_FAILED		0x0011
+#define EV_NEW_IRK		0x0018
 #define EV_DEVICE_DISCONNECTED	0x000c
+#define EV_DEVICE_FOUND		0x0012
+#define EV_DISCOVERING		0x0013
+#define EV_ADV_MONITOR_FOUND	0x002f
 #define EV_ADVERTISING_REMOVED	0x0024
 
 #define SET_POWERED		(1u << 0)
+#define SET_CONNECTABLE		(1u << 1)
+#define SET_BONDABLE		(1u << 4)
+#define SET_BREDR		(1u << 7)
 #define SET_SSP			(1u << 6)
 #define SET_LE			(1u << 9)
 #define SET_SC			(1u << 11)
@@ -73,6 +119,20 @@ struct sockaddr_hci {
 #ifndef BTS_HELPER
 #define BTS_HELPER		"/usr/libexec/btshare-helper"
 #endif
+
+/* The kernel's key records (include/net/bluetooth/mgmt.h); addr: 6 bytes and the address type. */
+struct link_key { uint8_t addr[7], type, val[16], pin_len; } __attribute__((packed));
+struct ltk { uint8_t addr[7], type, central, enc_size; uint16_t ediv; uint64_t rand; uint8_t val[16]; } __attribute__((packed));
+struct irk { uint8_t addr[7], val[16]; } __attribute__((packed));
+
+/* The keys of one pairing, as the kernel announced them. */
+struct bts_newkeys {
+	uint8_t peer[7];	/* the device, as it was addressed */
+	uint8_t has_lk, n_ltk, has_irk;
+	struct link_key lk;
+	struct ltk ltk[2];
+	struct irk irk;
+} __attribute__((packed));
 
 #define NAME_MAX_LEN		32
 #define DIR_LEN			160
@@ -99,6 +159,16 @@ struct bts {
 	int watch;		/* a raw HCI socket: the adapter's answers about advertising (advert.c) */
 	int adv_cmd, adv_slot, adv_enable;	/* the advertising command last sent to the adapter */
 	int keys_loaded;
+	struct bts_report *reports;	/* a queue: REPORTS_MAX of them */
+	int n_reports;
+	unsigned report_seq;	/* counts the reports given out: an item gets each once */
+	unsigned generation;	/* counts the changes to the list of items */
+	int discovering;	/* a round of asking is under way, ours or another program's */
+	long discover_due;	/* when to try a round again */
+	struct bts_pair *pair;		/* pairing.c */
+	struct bts_sdp *sdp;		/* sdp.c */
+	struct bts_gattd *gatt;		/* gatt.c */
+	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
 
@@ -116,6 +186,41 @@ struct bts_item {
 	uint32_t flags;
 	int asked, tries, again;	/* waiting for the adapter's answer; refusals in a row; add it again */
 	long due;		/* when to look at it again, 0: no need */
+	/* a pairing window */
+	long until;
+	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
+	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+	/* a GATT service */
+	unsigned gatt_seq;
+	int (*g_read)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user);
+	int (*g_write)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const unsigned char *data, unsigned len, void *user);
+	void (*g_subscribed)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, int on, void *user);
+	/* a listener */
+	char record[48];	/* its record's file in sdp/, if it is a service */
+	int fd;
+	enum bts_transport transport;
+	unsigned number;
+	void (*accepted)(struct bts_item *item, int fd, const struct bts_peer *peer, void *user);
+	/* a scan */
+	int active, monitor;	/* the kernel's handle of its scan filter, 0: none */
+	uint8_t ad_type, value[31];
+	unsigned value_len, repeat_ms;
+	void (*found)(struct bts_item *item, const struct bts_found *device, void *user);
+	unsigned report_gen;
+	struct {
+		uint8_t addr[7];
+		uint32_t hash[2];	/* of the two forms of its data last reported */
+		long at;	/* 0: free */
+	} seen[32];
+};
+
+/* A device that was heard, waiting for bts_dispatch() to give it to the scans. */
+struct bts_report {
+	uint8_t addr[7];
+	int8_t rssi;
+	uint32_t flags;
+	uint16_t len;
+	uint8_t data[255];
 };
 
 /* why.c */
@@ -123,6 +228,7 @@ void bts_fail(int err, const char *fmt, ...) __attribute__((format(printf, 2, 3)
 
 /* claim.c */
 int bts_claim(const char *dir, const char *name, const char *owner);
+int bts_claim_data(const char *dir, const char *name, const void *data, size_t len);
 void bts_release(const char *dir, const char *name, int fd);
 int bts_claim_dead(const char *path);
 void bts_claim_bury(const char *path, int fd);
@@ -135,19 +241,57 @@ void bts_advert_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
 void bts_advert_work(struct bts *b);
 void bts_advert_again(struct bts *b);
 void bts_watch_close(struct bts *b);
+void bts_arm(struct bts *b);
 int bts_watch_socket(int index);
 int bts_advert_pick(unsigned max, const uint8_t *in_use, unsigned n_in_use, int (*claim)(void *ctx, unsigned slot), void *ctx);
 
+/* channel.c */
+struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l);
+void bts_listen_remove(struct bts_item *item);
+void bts_listen_work(struct bts *b);
+void bts_connect_work(struct bts *b);
+void bts_connect_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+long bts_connect_due(struct bts *b);
+void bts_connect_drop(struct bts *b);
+
+/* gatt.c */
+struct bts_item *bts_gatt_add(struct bts *b, const struct bts_gatt *g);
+void bts_gatt_remove(struct bts_item *item);
+void bts_gatt_work(struct bts *b);
+long bts_gatt_due(struct bts *b);
+void bts_gatt_drop(struct bts *b);
+
+/* sdp.c */
+int bts_sdp_publish(struct bts *b, const uint8_t *uuid, unsigned uuid_len, unsigned channel, const char *name, char *file, size_t file_len);
+void bts_sdp_unpublish(struct bts *b, const char *file, int fd);
+int bts_sdp_socket(const uint8_t addr[6]);
+void bts_sdp_work(struct bts *b);
+long bts_sdp_due(struct bts *b);
+void bts_sdp_drop(struct bts *b);
+
+/* scan.c */
+#define REPORTS_MAX	16
+struct bts_item *bts_scan_add(struct bts *b, const struct bts_scan *s);
+void bts_scan_remove(struct bts_item *item);
+void bts_scan_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+void bts_scan_deliver(struct bts *b);
+void bts_scan_work(struct bts *b);
+void bts_scan_again(struct bts *b, int adapter_is_new);
+long bts_scan_due(struct bts *b);
+int bts_ad_match(const uint8_t *data, size_t len, unsigned type, const uint8_t *value, size_t value_len);
+
 /* mgmt.c */
 long bts_now_ms(void);
+int bts_mgmt_read_one(struct bts *b);
 int bts_mgmt_open(void);
 int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, size_t len,
 		 void *rsp, size_t rsp_max, size_t *rsp_len);
-int bts_mgmt_read(struct bts *b);
 void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p, size_t n);
 
 /* keys.c */
 int bts_keys_load(struct bts *b);
+int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k);
+int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device);
 int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4]);
 
 /* addr.c */
@@ -155,14 +299,27 @@ void bts_addr_str(char out[18], const uint8_t addr[6]);
 int bts_addr_parse(const char *s, uint8_t addr[6]);
 int bts_hex(char c);
 
+/* pairing.c */
+struct bts_item *bts_pairing_add(struct bts *b, const struct bts_pairing *p);
+void bts_pairing_remove(struct bts_item *item);
+void bts_pair_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+void bts_pair_work(struct bts *b);
+long bts_pair_due(struct bts *b);
+int bts_pair_start(struct bts *b, const uint8_t peer[6], int type, void (*done)(struct bts *b, void *ctx, int status), void *ctx);
+void bts_pair_cancel(struct bts *b, void *ctx);
+void bts_pair_drop(struct bts *b);
+
 /* helper.c */
 int bts_helper(const char *action, int index, int *count);
+int bts_helper_msg(const char *action, int index, const char *arg, const void *msg, size_t len);
 int bts_send_fd(int to, int fd, int count);
 
 /* join.c */
 int bts_read_info(struct bts *b, unsigned index, uint8_t addr[6], uint32_t *supported, uint32_t *current);
 int bts_dirs(struct bts *b, const char *run_dir, long group);
 int bts_setup(struct bts *b);
+int bts_load_keys(struct bts *b);
+int bts_set_on(struct bts *b, unsigned op, const char *what);
 void bts_sweep(struct bts *b);
 
 #endif

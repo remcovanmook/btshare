@@ -4,7 +4,7 @@
  *
  * A program joins an adapter, adds what it offers, connects to other devices, and leaves. The
  * library follows the rules that make this safe next to other programs that use it
- * (docs/DESIGN.md). So far there are join and leave, and add and remove for advertisements.
+ * (docs/DESIGN.md).
  *
  * The library starts no threads and does not block for long. bts_fd() is a file descriptor for
  * the program's own poll loop; when it is readable the program calls bts_dispatch(), and the
@@ -76,6 +76,10 @@ int bts_dispatch(struct bts *b);	/* 0, or -1: the management socket has failed *
  */
 enum bts_kind {
 	BTS_ADVERT = 1,
+	BTS_SCAN,
+	BTS_LISTEN,
+	BTS_PAIRING,
+	BTS_GATT_SERVICE,
 };
 
 enum bts_item_state {
@@ -99,10 +103,147 @@ struct bts_advert {
 	unsigned min_ms, max_ms;
 };
 
+/*
+ * A scan: the devices that advertise nearby, each given to FOUND from bts_dispatch().
+ *
+ * Without ACTIVE the adapter only listens, for as long as the item exists. That costs the other
+ * devices nothing, and it does not get what a device sends only when asked: often its name.
+ * With ACTIVE the adapter asks each device, in rounds of about ten seconds that follow each
+ * other. Every program's scan uses the same rounds, and every program is given the results.
+ *
+ * The filter: only advertisements that have a field of type AD_TYPE with VALUE somewhere in it.
+ * VALUE_LEN 0: every advertisement. (The kernel does not filter: the library does.)
+ *
+ * A device is reported when it is first heard and when its data changes, and again every
+ * REPEAT_MS if that is not 0. The library remembers the last 32 devices of a scan.
+ */
+struct bts_found {
+	const char *address;	/* "AA:BB:CC:DD:EE:FF" */
+	int random;		/* a random address, not a public one: needed to connect */
+	int rssi;		/* dBm; 127: not known */
+	int connectable;
+	const unsigned char *data;	/* as it was on air: one or more of length, type, value */
+	unsigned data_len;
+};
+
+struct bts_scan {
+	int active;
+	unsigned char ad_type;
+	const void *value;
+	unsigned value_len;	/* at most 31 */
+	unsigned repeat_ms;
+	void (*found)(struct bts_item *item, const struct bts_found *device, void *user);
+};
+
+/*
+ * Channels: what data goes over. A channel is an ordinary kernel socket, and the program reads
+ * and writes it itself.
+ */
+enum bts_transport {
+	BTS_L2CAP = 1,	/* an L2CAP channel over LE, by its PSM: 0x80 to 0xff are free to use */
+	BTS_RFCOMM,	/* an RFCOMM channel over classic Bluetooth, 1 to 30 */
+	BTS_GATT,	/* the GATT channel of an LE link: for bts_connect() only, one program per device */
+};
+
+enum bts_security {
+	BTS_SEC_NONE,		/* no encryption asked for */
+	BTS_SEC_ENCRYPTED,	/* encrypted: the devices must be paired */
+	BTS_SEC_AUTHENTICATED,	/* and the pairing must have been confirmed by a person */
+};
+
+/*
+ * A listener. NUMBER is the PSM or the RFCOMM channel, or 0 for one that is free:
+ * bts_number() says which it became. The kernel lets only one program listen on a number.
+ * ACCEPTED is called from bts_dispatch() with each new connection's socket, which is the
+ * program's from then on, to close when done.
+ *
+ * Other devices can reach a listener only when the adapter lets them connect: over LE that takes
+ * a connectable advertisement (BTS_ADVERT); for RFCOMM the library switches the adapter's
+ * "connectable" setting on.
+ *
+ * An RFCOMM listener with a SERVICE_UUID is a service that other devices can find: the library
+ * publishes its SDP record, with the channel and SERVICE_NAME, and takes it away with the item.
+ * The UUID is 2 or 16 bytes, as it is written (the Serial Port's is 0x11, 0x01).
+ */
+struct bts_peer {
+	const char *address;	/* "AA:BB:CC:DD:EE:FF" */
+	int random;
+};
+
+struct bts_listen {
+	enum bts_transport transport;
+	unsigned number;
+	enum bts_security security;
+	void (*accepted)(struct bts_item *item, int fd, const struct bts_peer *peer, void *user);
+	const unsigned char *service_uuid;	/* or NULL */
+	unsigned service_uuid_len;
+	const char *service_name;
+};
+
+/*
+ * A pairing window: while it is there, other devices can pair with this machine.
+ *
+ * Only one program at a time can have one, or be pairing: bts_add() fails with EBUSY otherwise.
+ * The window closes after SECONDS (0: when the item is removed), and the item is down then.
+ * ALLOW, if given, is asked about each device that wants to pair, and answers 1 or 0; without it
+ * every device is let in. PAIRED tells how it went. The pairing is "just works": nobody confirms
+ * a number. The keys are stored by the library.
+ *
+ * For a device to pair over LE the adapter must be reachable: add a connectable advertisement.
+ */
+struct bts_pairing {
+	unsigned seconds;
+	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
+	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+};
+
+/*
+ * A GATT service: characteristics that other devices read, write and subscribe to over LE.
+ *
+ * One program on the adapter serves GATT for all of them (the kernel has one GATT channel for
+ * each link). Which program that is, is settled between the programs and is not visible here:
+ * READ, WRITE and SUBSCRIBED are called from bts_dispatch() in the same way either way.
+ *
+ * READ fills OUT (at most 512 bytes) and returns the length, or -1 to refuse. WRITE returns 0,
+ * or -1 to refuse. SUBSCRIBED tells that a device wants, or no longer wants, the notifications
+ * of a characteristic. bts_notify() sends a new value to the devices that want it.
+ *
+ * At most 8 characteristics. UUIDs are 2 or 16 bytes, as they are written. GATT is for small
+ * values that are looked up; for a stream of data, tell the device a PSM in a characteristic and
+ * use a listener.
+ */
+enum {
+	BTS_CHRC_READ = 0x02,
+	BTS_CHRC_WRITE_NO_ANSWER = 0x04,
+	BTS_CHRC_WRITE = 0x08,
+	BTS_CHRC_NOTIFY = 0x10,
+};
+
+struct bts_chrc {
+	const unsigned char *uuid;
+	unsigned uuid_len;
+	unsigned properties;	/* BTS_CHRC_* */
+	int encrypted;		/* only over an encrypted link */
+};
+
+struct bts_gatt {
+	const unsigned char *uuid;
+	unsigned uuid_len;
+	const struct bts_chrc *chrcs;
+	unsigned n_chrcs;
+	int (*read)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user);
+	int (*write)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const unsigned char *data, unsigned len, void *user);
+	void (*subscribed)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, int on, void *user);
+};
+
 struct bts_spec {
 	enum bts_kind kind;
 	union {
 		struct bts_advert advert;
+		struct bts_scan scan;
+		struct bts_listen listen;
+		struct bts_pairing pairing;
+		struct bts_gatt gatt;
 	};
 	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);	/* or NULL */
 	void *user;
@@ -111,6 +252,49 @@ struct bts_spec {
 struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
 void bts_remove(struct bts_item *item);
 enum bts_item_state bts_state(const struct bts_item *item);
+unsigned bts_number(const struct bts_item *item);	/* a listener's PSM or channel */
+
+/* Notify: a new value of characteristic CHRC of a GATT service, to the devices that subscribed. 0, or -1. */
+int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);
+
+/*
+ * Connect and disconnect.
+ *
+ * bts_connect() starts opening a channel to another device. The stored keys are loaded into the
+ * kernel first. It returns 0 when the attempt has started, or -1 with errno and bts_why().
+ *
+ * The result comes later, from bts_dispatch(), to DONE: the channel's socket, or -1 with errno
+ * and bts_why(). The socket is an ordinary kernel socket and the program's from then on. It does
+ * not block. Just after it has opened, a write can fail with EAGAIN although poll() says the
+ * socket is writable: the other side has not yet said how much it will take. An LE connection
+ * can take several seconds; an attempt is given up after 30.
+ *
+ * A device can lose the first request on a new link (Linux with a USB adapter does, now and
+ * then). The link is up then and no answer ever comes. The library asks again when a link has
+ * been up for three seconds without an answer, so the program does not have to.
+ *
+ * bts_disconnect() closes the socket. The kernel ends the link to the device when no program
+ * has a channel on it any more. There is no call that ends a link.
+ */
+struct bts_target {
+	const char *address;
+	int random;		/* an LE random address: a scan says so (struct bts_found) */
+	enum bts_transport transport;
+	unsigned number;	/* the PSM or the RFCOMM channel; not used for BTS_GATT */
+	enum bts_security security;
+	int pair;		/* pair with the device first, if it is not paired yet: it must let us */
+	void (*done)(struct bts *b, int fd, void *user);
+	void *user;
+};
+
+int bts_connect(struct bts *b, const struct bts_target *target);
+
+/*
+ * Forget the pairing with a device: its keys go from the kernel and from the key directory.
+ * 0, or -1 with errno and bts_why().
+ */
+int bts_forget(struct bts *b, const char *address);
+void bts_disconnect(struct bts *b, int fd);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */
 const char *bts_adapter(const struct bts *b);

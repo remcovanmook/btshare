@@ -21,17 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "internal.h"
 
 #define BLUEZ_KEYS	"/var/lib/bluetooth"
 #define MAX_DEVICES	1000	/* far below what one management command holds (65535 bytes) */
-
-/* The kernel's key records (include/net/bluetooth/mgmt.h); addr: 6 bytes and the address type. */
-struct link_key { uint8_t addr[7], type, val[16], pin_len; } __attribute__((packed));
-struct ltk { uint8_t addr[7], type, central, enc_size; uint16_t ediv; uint64_t rand; uint8_t val[16]; } __attribute__((packed));
-struct irk { uint8_t addr[7], val[16]; } __attribute__((packed));
 
 struct keys {
 	struct link_key *lk;
@@ -219,6 +215,8 @@ static int send_list(struct bts *b, unsigned op, size_t head, int n, const void 
 	return st;
 }
 
+static int lock_keys(const char *run);
+
 /* Load every key into the kernel, under the lock. 0, or -1 with bts_why(). */
 int bts_keys_load(struct bts *b)
 {
@@ -227,11 +225,9 @@ int bts_keys_load(struct bts *b)
 	int fd, st = -1;
 
 	snprintf(lock, sizeof(lock), "%s/keys.lock", b->run);
-	fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-	if (fd < 0 || flock(fd, LOCK_EX) < 0) {
+	fd = lock_keys(b->run);
+	if (fd < 0) {
 		bts_fail(errno == EACCES ? EPERM : errno, "%s: %s", lock, strerror(errno));
-		if (fd >= 0)
-			close(fd);
 		return -1;
 	}
 	k.lk = calloc(MAX_DEVICES, sizeof(*k.lk));
@@ -264,4 +260,109 @@ int bts_keys_load(struct bts *b)
 		bts_fail(st == ST_PERMISSION_DENIED ? EPERM : EIO, st == ST_PERMISSION_DENIED ?
 			 "loading keys needs root (CAP_NET_ADMIN)" : "the kernel did not take the keys");
 	return st ? -1 : 0;
+}
+
+/* ---- storing ---- */
+
+static int lock_keys(const char *run)
+{
+	char lock[PATH_LEN];
+	int fd;
+
+	snprintf(lock, sizeof(lock), "%s/keys.lock", run);
+	fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (fd >= 0 && flock(fd, LOCK_EX) < 0) {
+		close(fd);
+		fd = -1;
+	}
+	return fd;
+}
+
+static char *put_key(char *p, const uint8_t val[16])
+{
+	int i;
+
+	for (i = 0; i < 16; i++)
+		p += sprintf(p, "%02X", val[i]);
+	return p;
+}
+
+/*
+ * The keys of a pairing, as a new info file for the device: what was there is replaced. The
+ * device's directory is named by its identity address: the one its long-term key is for.
+ */
+int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k)
+{
+	char text[1024], path[PATH_LEN], peer[18], *p = text;
+	const uint8_t *id = k->n_ltk ? k->ltk[0].addr : k->has_lk ? k->lk.addr : k->peer;
+	int type = k->n_ltk ? k->ltk[0].addr[6] : k->peer[6];
+	int fd, lock, i, r = -1;
+
+	if (k->n_ltk > 2 || (!k->n_ltk && !k->has_lk)) {
+		bts_fail(EINVAL, "no keys to store");
+		return -1;
+	}
+	bts_addr_str(peer, id);
+	p += sprintf(p, "[General]\nAddressType=%s\n", type == BDADDR_LE_RANDOM ? "static" : "public");
+	if (k->has_lk) {
+		p = put_key(p + sprintf(p, "\n[LinkKey]\nKey="), k->lk.val);
+		p += sprintf(p, "\nType=%u\nPINLength=%u\n", k->lk.type, k->lk.pin_len);
+	}
+	for (i = 0; i < k->n_ltk; i++) {
+		const struct ltk *l = &k->ltk[i];
+		const char *groups[2] = { l->central ? "LongTermKey" : "PeripheralLongTermKey", l->central ? NULL : "SlaveLongTermKey" };
+		int g;
+
+		for (g = 0; g < 2 && groups[g]; g++) {
+			p = put_key(p + sprintf(p, "\n[%s]\nKey=", groups[g]), l->val);
+			p += sprintf(p, "\nAuthenticated=%u\nEncSize=%u\nEDiv=%u\nRand=%llu\n", l->type, l->enc_size,
+				     le16toh(l->ediv), (unsigned long long)le64toh(l->rand));
+		}
+	}
+	if (k->has_irk) {
+		p = put_key(p + sprintf(p, "\n[IdentityResolvingKey]\nKey="), k->irk.val);
+		*p++ = '\n';
+	}
+	lock = lock_keys(run);
+	if (lock < 0) {
+		bts_fail(errno, "the key lock: %s", strerror(errno));
+		return -1;
+	}
+	mkdir(key_dir, 0700);
+	snprintf(path, sizeof(path), "%s/%s", key_dir, adapter);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, peer);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s/info", key_dir, adapter, peer);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0)
+		bts_fail(errno, "%s: %s", path, strerror(errno));
+	else {
+		r = write(fd, text, (size_t)(p - text)) == p - text ? 0 : -1;
+		if (r < 0)
+			bts_fail(errno, "%s: %s", path, strerror(errno));
+		close(fd);
+	}
+	close(lock);
+	return r;
+}
+
+/* Remove a device's key file. 0 also when there was none. */
+int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device)
+{
+	char path[PATH_LEN];
+	int lock = lock_keys(run), r;
+
+	if (lock < 0) {
+		bts_fail(errno, "the key lock: %s", strerror(errno));
+		return -1;
+	}
+	snprintf(path, sizeof(path), "%s/%s/%s/info", key_dir, adapter, device);
+	r = unlink(path) < 0 && errno != ENOENT ? -1 : 0;
+	if (r < 0)
+		bts_fail(errno, "%s: %s", path, strerror(errno));
+	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, device);
+	rmdir(path);
+	close(lock);
+	return r;
 }
