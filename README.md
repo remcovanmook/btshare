@@ -58,4 +58,4 @@ bts_leave(b);
 
 ## Licence
 
-GPL-2.0-or-later. Parts of the code come from [bt-console](https://github.com/remcovanmook/bt-console).
+BSD-2-Clause; see [LICENSE](LICENSE). Parts of the code come from [bt-console](https://github.com/remcovanmook/bt-console), by the same author, and are under this licence here.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: BSD-2-Clause
 /* Claims: made once, gone with their owner, cleaned up by the next. Needs no Bluetooth. */
 #define _GNU_SOURCE
 #include <errno.h>
