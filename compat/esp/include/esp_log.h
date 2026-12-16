@@ -12,4 +12,17 @@
 #define ESP_LOGD(tag, ...) do { } while (0)
 #define ESP_LOGV(tag, ...) do { } while (0)
 
+static inline void esp_log_buffer_hex_(const char *tag, const void *buf, unsigned len)
+{
+	unsigned i;
+
+	printf("I (%s)", tag);
+	for (i = 0; i < len; i++)
+		printf(" %02x", ((const unsigned char *)buf)[i]);
+	printf("\n");
+	fflush(stdout);
+}
+#define ESP_LOG_BUFFER_HEX(tag, buf, len) esp_log_buffer_hex_(tag, buf, (unsigned)(len))
+#define esp_log_buffer_hex(tag, buf, len) esp_log_buffer_hex_(tag, buf, (unsigned)(len))
+
 #endif

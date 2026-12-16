@@ -95,6 +95,9 @@ check-node:
 check-nimble: libbtshare.a
 	$(MAKE) -C compat/nimble check
 
+check-bluedroid: libbtshare.a
+	$(MAKE) -C compat/bluedroid check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
@@ -109,4 +112,5 @@ install: all
 clean:
 	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small check-python check-lua check-go check-rust check-node install clean
+.PHONY: all check check-small check-python check-lua check-go check-rust check-node check-nimble check-bluedroid \
+	check-btstack install clean

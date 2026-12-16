@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause
-# Fetch NimBLE's headers, which the layer is compiled against, and ESP-IDF's example that the
-# check builds. Both are Apache-2.0 and are not copied into btshare: they are fetched at a fixed
-# version into upstream/, which git ignores.
+# Fetch the headers that the layers are compiled against, and the examples that their checks
+# build: NimBLE as ESP-IDF uses it, and the parts of ESP-IDF itself that are needed. Both are
+# Apache-2.0 and are not copied into btshare: they are fetched at a fixed version into upstream/,
+# which git ignores.
 set -e
 cd "$(dirname "$0")"
 IDF_TAG=v6.1.1
@@ -20,5 +21,7 @@ if [ ! -d upstream/esp-idf/components/bt/porting ]; then
 	git clone -q --depth 1 --filter=blob:none --sparse -b "$IDF_TAG" -c advice.detachedHead=false \
 		https://github.com/espressif/esp-idf upstream/esp-idf
 	git -C upstream/esp-idf sparse-checkout set components/bt/porting components/bt/host/nimble/port \
-		examples/bluetooth/nimble/common/nimble_peripheral_utils examples/bluetooth/nimble/bleprph
+		components/bt/host/bluedroid/api/include \
+		examples/bluetooth/nimble/common/nimble_peripheral_utils examples/bluetooth/nimble/bleprph \
+		examples/bluetooth/bluedroid/ble/gatt_server/main examples/bluetooth/bluedroid/ble/gatt_server_service_table/main
 fi

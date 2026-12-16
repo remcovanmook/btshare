@@ -1,28 +1,28 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # The NimBLE layer: libbtshare-nimble.a, and ESP-IDF's bleprph example built on it unchanged.
 BTSHARE	?= ../..
-N	:= upstream/esp-nimble
-I	:= upstream/esp-idf
+N	:= ../upstream/esp-nimble
+I	:= ../upstream/esp-idf
 CC	?= cc
 CFLAGS	?= -Os -g
 WARN	:= -Wall -Wextra -Werror
 
 # NimBLE's headers (as system headers: their warnings are not ours), with ESP-IDF's settings and
 # buffers; include/ has what stands in for the rest of ESP-IDF, and comes first.
-INC := -Iinclude -I$(BTSHARE)/include \
+INC := -Iinclude -I../esp/include -I$(BTSHARE)/include \
 	-isystem $(N)/nimble/include -isystem $(N)/nimble/host/include -isystem $(N)/nimble/host/util/include \
 	-isystem $(N)/nimble/host/services/gap/include -isystem $(N)/nimble/host/services/gatt/include \
 	-isystem $(N)/nimble/host/services/ans/include -isystem $(N)/nimble/host/store/config/include \
 	-isystem $(N)/nimble/transport/include -isystem $(N)/porting/nimble/include -isystem $(N)/porting/npl/linux/include \
 	-isystem $(I)/components/bt/porting/include \
 	-isystem $(I)/components/bt/host/nimble/port/include \
-	-include include/esp_err.h -include include/sdkconfig.h
+	-include ../esp/include/esp_err.h -include include/sdkconfig.h
 EX := $(I)/examples/bluetooth/nimble
 
 all: libbtshare-nimble.a
 
 $(N)/nimble:
-	./fetch.sh
+	../fetch.sh
 
 obj/%.o: src/%.c | $(N)/nimble
 	@mkdir -p obj

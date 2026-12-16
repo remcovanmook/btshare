@@ -17,8 +17,8 @@ make bleprph        # Espressif's example, as the check
 sudo ./bleprph
 ```
 
-`fetch.sh` fetches NimBLE as ESP-IDF v6.1.1 uses it, and the few directories of ESP-IDF that are
-needed, into `upstream/`. Both are licensed under Apache-2.0. Nothing of them is copied into
+`compat/fetch.sh` fetches NimBLE as ESP-IDF v6.1.1 uses it, and the few directories of ESP-IDF
+that are needed, into `compat/upstream/`. Both are licensed under Apache-2.0. Nothing of them is copied into
 btshare.
 
 A program of your own is built the same way as the example in the `Makefile`: with the include
