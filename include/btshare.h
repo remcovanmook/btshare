@@ -426,6 +426,31 @@ BTS_API int bts_forget_links(struct bts *b, const char *address);
  */
 BTS_API int bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys);
 BTS_API void bts_disconnect(struct bts *b, int fd);
+/*
+ * Links, when a program has sockets of its own.
+ *
+ * A link to a device is shared by every program that has a channel on it, and no program can
+ * see another's channels. So that a link nobody uses any more can be ended, each use of a device
+ * is recorded. btshare records the channels it hands out, from the moment it does until
+ * bts_disconnect(). A program that opens a socket of its own (a classic L2CAP channel, say)
+ * records it itself: bts_use() before it opens the socket, which it binds to bts_adapter() as
+ * for any socket to a device on this adapter, and bts_unuse() after it has closed it.
+ *
+ * bts_unuse() and bts_disconnect() end the device's link when no use of it is recorded any more,
+ * by this program or another. A use that is never taken back keeps the link: it ends with its
+ * program. CLASSIC: the link of classic Bluetooth, and not the LE one.
+ */
+struct bts_use;
+BTS_API struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic);
+BTS_API void bts_unuse(struct bts_use *use);
+/*
+ * The interval of LE connections, which is one setting for the adapter: the time between two
+ * moments at which the devices can exchange data. A program says what it wants, in milliseconds
+ * (7.5 to 4000; the kernel's own is 30 to 50), and the adapter gets the shortest that any of its
+ * programs wants. 0 and 0: this program has no wish any more. It holds for connections made
+ * from then on. 0, or -1 with bts_why().
+ */
+BTS_API int bts_le_interval(struct bts *b, unsigned min_ms, unsigned max_ms);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */
 BTS_API const char *bts_adapter(const struct bts *b);

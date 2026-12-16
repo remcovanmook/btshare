@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <endian.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -269,14 +270,194 @@ static void drop_peers(struct bts *b)
 }
 
 /* Clean up after the programs that have gone without leaving. */
+/* ---- the LE connection interval: the shortest that a program wants ---- */
+
+static void interval_apply(struct bts *b)
+{
+	char dir[PATH_LEN], path[PATH_LEN + 256];
+	unsigned min = 0, max = 0;
+	struct dirent *e;
+	uint8_t cp[10];
+	DIR *d;
+
+	if (b->index < 0)
+		return;
+	snprintf(dir, sizeof(dir), "%s/interval", b->run);
+	d = opendir(dir);
+	while (d && (e = readdir(d))) {
+		uint16_t want[2];
+		int fd;
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		if (bts_claim_alive(path) != 1)
+			continue;
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		if (read(fd, want, sizeof(want)) == (ssize_t)sizeof(want) && want[0] >= 6 && want[0] <= want[1] && want[1] <= 3200 &&
+		    (!min || want[0] < min || (want[0] == min && want[1] < max))) {
+			min = want[0];
+			max = want[1];
+		}
+		close(fd);
+	}
+	if (d)
+		closedir(d);
+	if (!min) {
+		if (!b->interval_set)
+			return;		/* never changed here: the adapter's is not ours to put back */
+		min = 24, max = 40;	/* the kernel's own: 30 to 50 ms */
+	}
+	b->interval_set = 1;
+	cp[0] = 0x17, cp[1] = 0, cp[2] = 2, cp[3] = (uint8_t)min, cp[4] = (uint8_t)(min >> 8);	/* in units of 1.25 ms */
+	cp[5] = 0x18, cp[6] = 0, cp[7] = 2, cp[8] = (uint8_t)max, cp[9] = (uint8_t)(max >> 8);
+	bts_mgmt_cmd(b, (unsigned)b->index, OP_SET_DEF_SYSTEM_CONFIG, cp, sizeof(cp), NULL, 0, NULL);
+}
+
+int bts_le_interval(struct bts *b, unsigned min_ms, unsigned max_ms)
+{
+	uint16_t want[2] = { (uint16_t)(min_ms * 4 / 5), (uint16_t)(max_ms * 4 / 5) };
+	char dir[PATH_LEN];
+
+	if ((min_ms || max_ms) && (want[0] < 6 || want[0] > want[1] || max_ms > 4000)) {
+		bts_fail(EINVAL, "an LE connection interval: 7.5 to 4000 ms, the shortest first");
+		return -1;
+	}
+	snprintf(dir, sizeof(dir), "%s/interval", b->run);
+	if (b->interval >= 0)
+		bts_release(dir, b->name, b->interval);
+	b->interval = -1;
+	if (min_ms) {
+		b->interval = bts_claim_data(dir, b->name, want, sizeof(want));
+		if (b->interval < 0) {
+			bts_fail(errno, "%s/%s: %s", dir, b->name, strerror(errno));
+			return -1;
+		}
+	}
+	b->interval_set = 1;	/* from now on the setting is btshare's programs' */
+	interval_apply(b);
+	return 0;
+}
+
+/* ---- who uses a device: so that a link nobody uses can be ended ---- */
+
+struct bts_use {
+	struct bts *b;
+	struct bts_use *next;
+	int claim, fd;		/* fd: the channel it was recorded for, -1: the program's own doing */
+	uint8_t addr[7];
+	char file[80];
+};
+
+/* Is a use of the device on the same kind of link recorded, other than U's own record? */
+static int used(struct bts_use *u)
+{
+	char dir[PATH_LEN], path[PATH_LEN + 256];
+	struct dirent *e;
+	int yes = 0;
+	DIR *d;
+
+	snprintf(dir, sizeof(dir), "%s/use", u->b->run);
+	d = opendir(dir);
+	while (d && !yes && (e = readdir(d))) {
+		/* <device>.<kind of address>.<program>.<number>: classic is kind 0, LE the others */
+		if (strncmp(e->d_name, u->file, 17) || strlen(e->d_name) < 20 || !strcmp(e->d_name, u->file) ||
+		    (e->d_name[18] == '0') != (u->file[18] == '0'))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		yes = bts_claim_alive(path) == 1;
+	}
+	if (d)
+		closedir(d);
+	return yes;
+}
+
+struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd)
+{
+	struct bts_use *u = calloc(1, sizeof(*u));
+	char dir[PATH_LEN], device[18];
+
+	if (!u)
+		return NULL;
+	u->b = b;
+	u->fd = fd;
+	memcpy(u->addr, addr, 7);
+	bts_addr_str(device, addr);
+	snprintf(u->file, sizeof(u->file), "%s.%u.%s.%u", device, addr[6], b->name, b->use_seq++);
+	snprintf(dir, sizeof(dir), "%s/use", b->run);
+	u->claim = bts_claim(dir, u->file, b->name);
+	if (u->claim < 0) {
+		bts_fail(errno, "%s/%s: %s", dir, u->file, strerror(errno));
+		free(u);
+		return NULL;
+	}
+	u->next = b->uses;
+	b->uses = u;
+	return u;
+}
+
+/* Take a use back. END_LINK: and when no other is recorded, end the device's link. */
+void bts_use_end(struct bts_use *u, int end_link)
+{
+	struct bts *b = u->b;
+	struct bts_use **at;
+	char dir[PATH_LEN];
+
+	for (at = &b->uses; *at && *at != u; at = &(*at)->next)
+		;
+	if (*at)
+		*at = u->next;
+	snprintf(dir, sizeof(dir), "%s/use", b->run);
+	bts_release(dir, u->file, u->claim);
+	if (end_link && b->index >= 0 && !used(u))
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_DISCONNECT, u->addr, 7, NULL, 0, NULL);
+	free(u);
+}
+
+/* A channel that btshare handed out is closed: its record. 1 when there was one. */
+int bts_use_fd(struct bts *b, int fd)
+{
+	struct bts_use *u;
+
+	for (u = b->uses; u; u = u->next)
+		if (u->fd == fd) {
+			bts_use_end(u, 1);
+			return 1;
+		}
+	return 0;
+}
+
+struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic)
+{
+	uint8_t addr[7];
+
+	if (!peer || bts_addr_parse(peer->address, addr) < 0) {
+		bts_fail(EINVAL, "a device's address: AA:BB:CC:DD:EE:FF");
+		return NULL;
+	}
+	addr[6] = (uint8_t)(classic ? BDADDR_BREDR : peer->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC);
+	return bts_use_add(b, addr, -1);
+}
+
+void bts_unuse(struct bts_use *use)
+{
+	if (use)
+		bts_use_end(use, 1);
+}
+
 void bts_sweep(struct bts *b)
 {
 	sweep_dir(b, "adv", drop_advert);
 	sweep_dir(b, "monitor", drop_monitor);
 	sweep_dir(b, "sdp", NULL);
 	sweep_dir(b, "gatt", NULL);
+	sweep_dir(b, "use", NULL);
+	sweep_dir(b, "interval", NULL);
 	sweep_dir(b, "member", NULL);
 	drop_peers(b);
+	interval_apply(b);	/* a program that wanted a short one may have gone */
 }
 
 /*
@@ -285,7 +466,7 @@ void bts_sweep(struct bts *b)
  */
 int bts_dirs(struct bts *b, const char *run_dir, long group)
 {
-	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer" };
+	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer", "/use", "/interval" };
 	char path[PATH_LEN];
 	size_t i;
 
@@ -336,7 +517,7 @@ struct bts *bts_join(const struct bts_config *c)
 	b = calloc(1, sizeof(*b));
 	if (!b)
 		return NULL;
-	b->mgmt = b->ep = b->member = b->timer = b->watch = -1;
+	b->mgmt = b->ep = b->member = b->timer = b->watch = b->interval = -1;
 	b->index = -1;
 	b->events = c->events;
 	b->user = c->user;
@@ -410,6 +591,11 @@ void bts_leave(struct bts *b)
 	if (!b)
 		return;
 	bts_gatt_drop(b);	/* first: it hands the GATT server's place to another program, with what is connected */
+	while (b->uses)
+		bts_use_end(b->uses, 0);	/* the program's channels close with it: the kernel ends what is left unused */
+	if (b->interval >= 0) {
+		bts_le_interval(b, 0, 0);	/* and the adapter gets what the others want */
+	}
 	bts_gattc_drop(b);
 	bts_connect_drop(b);
 	while (b->items)

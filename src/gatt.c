@@ -83,6 +83,7 @@ struct g_conn {
 	int fd;
 	uint16_t mtu;
 	uint8_t peer[7], sc_ccc;
+	struct bts_use *use;	/* while it has subscribed to something: the link is in use */
 	uint8_t restored;	/* what the device had subscribed to as a bonded one has been looked up */
 	int n_subs;
 	struct g_sub subs[G_SUBS];
@@ -601,6 +602,17 @@ static void ask(struct bts *b, struct g_conn *c, const struct g_attr *a, unsigne
 	}
 }
 
+/* A device that has subscribed to something is being used, whichever program's the service is. */
+static void in_use(struct bts *b, struct g_conn *c)
+{
+	if (c->n_subs && c->fd >= 0 && !c->use)
+		c->use = bts_use_add(b, c->peer, -1);
+	else if ((!c->n_subs || c->fd < 0) && c->use) {
+		bts_use_end(c->use, 0);
+		c->use = NULL;
+	}
+}
+
 static void subscribe(struct bts *b, struct g_conn *c, const struct g_attr *a, int on)
 {
 	struct bts_gattd *g = b->gatt;
@@ -622,6 +634,7 @@ static void subscribe(struct bts *b, struct g_conn *c, const struct g_attr *a, i
 		sub->chrc = (uint8_t)a->chrc;
 	} else
 		*sub = c->subs[--c->n_subs];
+	in_use(b, c);
 	m.data[0] = (uint8_t)!!on;
 	memcpy(m.peer, c->peer, 7);
 	forward(b, s, &m);
@@ -952,6 +965,7 @@ static void conn_close(struct bts *b, struct g_conn *c)
 	}
 	c->n_subs = 0;
 	c->wait_id = 0;
+	in_use(b, c);
 	unwatch_close(b, &c->fd);
 }
 
@@ -1134,6 +1148,7 @@ static void resign(struct bts *b, int hand_over)
 	}
 	for (i = 0; i < G_CONNS; i++) {
 		g->conns[i].n_subs = 0;
+		in_use(b, &g->conns[i]);
 		unwatch_close(b, &g->conns[i].fd);
 	}
 	unwatch_close(b, &g->att_lfd);
@@ -1176,6 +1191,7 @@ static void adopt(struct bts *b, const uint8_t *p, size_t n, const int *fds, int
 		c->restored = 1;	/* by the holder before us */
 		c->n_subs = h.n_subs > G_SUBS ? G_SUBS : h.n_subs;
 		memcpy(c->subs, h.subs, sizeof(c->subs));
+		in_use(b, c);
 		watch(b, c->fd);
 	}
 	load_table(b);

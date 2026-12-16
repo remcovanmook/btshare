@@ -187,6 +187,13 @@ again:
 		bts_addr_str(address, it->transport == BTS_RFCOMM ? a.rc.rc_bdaddr : a.l2.l2_bdaddr);
 		peer.address = address;
 		peer.random = it->transport != BTS_RFCOMM && a.l2.l2_bdaddr_type == BDADDR_LE_RANDOM;
+		{	/* the channel is a use of the device, until bts_disconnect() */
+			uint8_t who[7];
+
+			memcpy(who, it->transport == BTS_RFCOMM ? a.rc.rc_bdaddr : a.l2.l2_bdaddr, 6);
+			who[6] = (uint8_t)(it->transport == BTS_RFCOMM ? BDADDR_BREDR : a.l2.l2_bdaddr_type);
+			bts_use_add(b, who, fd);
+		}
 		it->accepted(it, fd, &peer, it->user);
 		if (gen != b->generation)
 			goto again;
@@ -536,6 +543,13 @@ report:
 			explain(at->address, e);
 		else if (fd < 0)
 			errno = at->err;	/* bts_why() still has the words */
+		if (fd >= 0) {
+			uint8_t who[7];
+
+			memcpy(who, at->peer, 6);
+			who[6] = (uint8_t)(at->transport == BTS_RFCOMM ? BDADDR_BREDR : at->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC);
+			bts_use_add(b, who, fd);
+		}
 		at->done(b, fd, at->user);	/* it may connect again, or leave */
 		free(at);
 		goto again;
@@ -557,8 +571,9 @@ void bts_connect_drop(struct bts *b)
 	}
 }
 
+/* Close a channel that btshare handed out. The device's link is ended when nobody uses it any more. */
 void bts_disconnect(struct bts *b, int fd)
 {
-	(void)b;
-	close(fd);
+	close(fd);	/* first: the kernel is to see the channel gone before the link is asked about */
+	bts_use_fd(b, fd);
 }

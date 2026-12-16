@@ -76,7 +76,9 @@ struct sockaddr_rc {
 #define OP_USER_CONFIRM_NEG	0x001d
 #define OP_SET_LE		0x000d
 #define OP_LOAD_LINK_KEYS	0x0012
+#define OP_DISCONNECT		0x0014
 #define OP_GET_CONNECTIONS	0x0015
+#define OP_SET_DEF_SYSTEM_CONFIG	0x004c
 #define OP_LOAD_LTKS		0x0013
 #define OP_SET_SC		0x002d
 #define OP_LOAD_IRKS		0x0030
@@ -176,6 +178,10 @@ struct bts {
 	struct bts_gattd *gatt;		/* gatt.c */
 	struct bts_gattc *clients;	/* gattc.c */
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
+	struct bts_use *uses;	/* devices this program has a channel to (join.c) */
+	unsigned use_seq;
+	int interval;		/* the claim of the LE interval this program wants; -1: none */
+	int interval_set;	/* the adapter's interval was set from here */
 	int set_connectable;	/* "connectable" was switched on here: again when the adapter comes back */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
@@ -405,6 +411,9 @@ int bts_setup(struct bts *b);
 int bts_foreign(struct bts *b);
 int bts_load_keys(struct bts *b);
 int bts_set_on(struct bts *b, unsigned op, const char *what);
+struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd);
+void bts_use_end(struct bts_use *u, int end_link);
+int bts_use_fd(struct bts *b, int fd);
 void bts_sweep(struct bts *b);
 
 #endif
