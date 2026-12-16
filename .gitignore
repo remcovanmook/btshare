@@ -13,3 +13,4 @@ bindings/node/build/
 bindings/node/node_modules/
 bindings/node/obj/
 bindings/node/btshare.node
+.DS_Store
