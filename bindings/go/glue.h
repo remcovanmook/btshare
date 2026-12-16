@@ -16,6 +16,12 @@ struct bts_item *go_listen(struct bts *b, int transport, unsigned number, int se
 struct bts_item *go_pairing(struct bts *b, unsigned seconds, int ask, uintptr_t h);
 struct bts_item *go_gatt(struct bts *b, const void *uuid, unsigned uuid_len, const struct bts_chrc *chrcs, unsigned n, uintptr_t h);
 int go_connect(struct bts *b, const char *address, int random, int transport, unsigned number, int security, int pair, uintptr_t h);
+int go_gatt_connect(struct bts *b, const char *address, int random, int security, int pair, uintptr_t h);
+unsigned go_gattc_table(struct bts_gattc *g, struct bts_gattc_chrc **chrcs);
+unsigned go_gattc_descriptors(struct bts_gattc *g, struct bts_gattc_desc **descs);
+int go_gattc_read(struct bts_gattc *g, unsigned handle, uintptr_t h);
+int go_gattc_write(struct bts_gattc *g, unsigned handle, const void *data, unsigned len, int with_answer, uintptr_t h);
+int go_gattc_subscribe(struct bts_gattc *g, unsigned handle, int on, uintptr_t h);
 /* errno as the library left it, and its words: cgo's own errno is only for the call it wraps */
 int go_errno(void);
 /* wait until FD is readable, for at most MS (-1: for ever): 1 when it is */

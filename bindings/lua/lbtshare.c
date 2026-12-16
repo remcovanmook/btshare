@@ -32,6 +32,7 @@
 
 #define ADAPTER	"btshare.adapter"
 #define ITEM	"btshare.item"
+#define GATTC	"btshare.gattc"
 #define MAX_CHRCS	8
 
 struct adapter {
@@ -39,14 +40,38 @@ struct adapter {
 	lua_State *L;	/* the main thread: where the program's functions are called */
 	int on_adapter;	/* a function in the registry, or LUA_NOREF */
 	int self;	/* this userdata, while joined: an adapter with items stays alive */
+	struct client *clients;	/* the GATT clients that the library still has */
+	struct item *items;	/* the items that the library still has */
 };
 
 struct item {
+	struct item *next;
 	struct bts_item *it;
 	struct adapter *a;
 	int fn[3 + 3 * MAX_CHRCS];	/* the program's functions for it, in the registry */
 	int self;			/* this userdata, while the item is there */
 	int transport;
+};
+
+/*
+ * A GATT client. The library's client, G, is there from the moment the connection is made until
+ * it goes, is closed, or the adapter is left: G is NULL at any other time, and nothing here
+ * touches the library's client then. What the device has is read once, when the connection is
+ * made, and kept with the userdata (its user values), so it can be asked for at any time.
+ */
+struct client {
+	struct bts_gattc *g;
+	struct adapter *a;
+	struct client *next;	/* in the adapter's list, while SELF is held */
+	int done, notified, disconnected;	/* the program's functions, in the registry */
+	int self;		/* this userdata, while the library may call for it */
+	unsigned mtu;
+};
+
+/* A read, a write or a subscription that waits for its answer. It outlives a client that was closed, not the adapter. */
+struct request {
+	struct adapter *a;
+	int fn;
 };
 
 /* ---- small things ---- */
@@ -352,6 +377,14 @@ static void item_forget(lua_State *L, struct item *i)
 	}
 	luaL_unref(L, LUA_REGISTRYINDEX, i->self);
 	i->self = LUA_NOREF;
+	if (i->it && i->a) {	/* out of its adapter's list */
+		struct item **at;
+
+		for (at = &i->a->items; *at && *at != i; at = &(*at)->next)
+			;
+		if (*at)
+			*at = i->next;
+	}
 	i->it = NULL;
 }
 
@@ -369,6 +402,9 @@ static int item_add(lua_State *L, struct adapter *a, struct item *i, struct bts_
 		errno = e;
 		return fail(L);
 	}
+	i->a = a;
+	i->next = a->items;
+	a->items = i;
 	lua_pushvalue(L, -1);
 	i->self = luaL_ref(L, LUA_REGISTRYINDEX);	/* alive while it is there, also when the program drops it */
 	return 1;
@@ -650,6 +686,371 @@ static int l_forget(lua_State *L)
 	return 1;
 }
 
+/* ---- a GATT client ---- */
+
+static const char not_there[] = "the GATT connection is not there";
+
+/* The library is done with it, or will say no more about it: let go of what was kept for it. */
+static void client_forget(lua_State *L, struct client *c)
+{
+	struct client **at;
+
+	for (at = &c->a->clients; *at && *at != c; at = &(*at)->next)
+		;
+	if (*at)
+		*at = c->next;
+	c->next = NULL;
+	c->g = NULL;
+	luaL_unref(L, LUA_REGISTRYINDEX, c->done);
+	luaL_unref(L, LUA_REGISTRYINDEX, c->notified);
+	luaL_unref(L, LUA_REGISTRYINDEX, c->disconnected);
+	c->done = c->notified = c->disconnected = LUA_NOREF;
+	luaL_unref(L, LUA_REGISTRYINDEX, c->self);	/* last: the userdata may go once nothing else holds it */
+	c->self = LUA_NOREF;
+}
+
+/* A UUID as people write it: all 128 bits, in lower case. */
+static void push_uuid(lua_State *L, const unsigned char *u, unsigned len)
+{
+	char s[40];
+
+	if (len == 2)
+		snprintf(s, sizeof(s), "0000%02x%02x-0000-1000-8000-00805f9b34fb", u[0], u[1]);
+	else
+		snprintf(s, sizeof(s), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0], u[1], u[2], u[3], u[4], u[5],
+			 u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+	lua_pushstring(L, s);
+}
+
+/* What the device has, as two lists, kept with the client's userdata at UD. */
+static void client_tables(lua_State *L, int ud, const struct bts_gattc *g)
+{
+	static const struct { unsigned bit; const char *name; } props[] = {
+		{ 0x02, "read" }, { 0x04, "write_without_response" }, { 0x08, "write" }, { 0x10, "notify" }, { 0x20, "indicate" },
+	};
+	const struct bts_gattc_chrc *chrcs;
+	const struct bts_gattc_desc *descs;
+	unsigned n, k;
+	size_t p;
+
+	ud = lua_absindex(L, ud);
+	n = bts_gattc_table(g, &chrcs);
+	lua_createtable(L, (int)n, 0);
+	for (k = 0; k < n; k++) {
+		lua_createtable(L, 0, 5);
+		lua_pushinteger(L, chrcs[k].handle);
+		lua_setfield(L, -2, "handle");
+		push_uuid(L, chrcs[k].uuid, chrcs[k].uuid_len);
+		lua_setfield(L, -2, "uuid");
+		push_uuid(L, chrcs[k].service, chrcs[k].service_len);
+		lua_setfield(L, -2, "service_uuid");
+		lua_pushinteger(L, chrcs[k].service_handle);
+		lua_setfield(L, -2, "service_handle");
+		lua_createtable(L, 0, 3);
+		for (p = 0; p < sizeof(props) / sizeof(props[0]); p++)
+			if (chrcs[k].properties & props[p].bit) {
+				lua_pushboolean(L, 1);
+				lua_setfield(L, -2, props[p].name);
+			}
+		lua_setfield(L, -2, "properties");
+		lua_seti(L, -2, k + 1);
+	}
+	lua_setiuservalue(L, ud, 1);
+	n = bts_gattc_descriptors(g, &descs);
+	lua_createtable(L, (int)n, 0);
+	for (k = 0; k < n; k++) {
+		lua_createtable(L, 0, 3);
+		lua_pushinteger(L, descs[k].handle);
+		lua_setfield(L, -2, "handle");
+		lua_pushinteger(L, descs[k].characteristic);
+		lua_setfield(L, -2, "characteristic_handle");
+		push_uuid(L, descs[k].uuid, descs[k].uuid_len);
+		lua_setfield(L, -2, "uuid");
+		lua_seti(L, -2, k + 1);
+	}
+	lua_setiuservalue(L, ud, 2);
+}
+
+static void on_gatt_connected(struct bts *b, struct bts_gattc *g, void *user)
+{
+	struct client *c = user;
+	lua_State *L = c->a->L;
+	int e = errno;
+
+	(void)b;
+	lua_rawgeti(L, LUA_REGISTRYINDEX, c->done);
+	luaL_unref(L, LUA_REGISTRYINDEX, c->done);
+	c->done = LUA_NOREF;
+	if (!g) {	/* the library has freed its client when this returns */
+		lua_pushnil(L);
+		lua_pushstring(L, bts_why());
+		lua_pushinteger(L, e);
+		client_forget(L, c);
+		call(L, 3, 0);
+		return;
+	}
+	c->g = g;
+	c->mtu = bts_gattc_mtu(g);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, c->self);
+	client_tables(L, -1, g);
+	lua_pushvalue(L, -1);
+	lua_insert(L, -3);	/* a copy under the function: the userdata is there until the check below */
+	if (call(L, 1, 0) < 0 && c->g) {	/* nobody may have it now: no connection that the program cannot close */
+		bts_gattc_close(c->g);
+		client_forget(L, c);
+	}
+	lua_pop(L, 1);
+}
+
+static void on_gatt_disconnected(struct bts_gattc *g, void *user)
+{
+	struct client *c = user;
+	lua_State *L = c->a->L;
+	int has = c->disconnected != LUA_NOREF;
+
+	(void)g;
+	if (has)
+		lua_rawgeti(L, LUA_REGISTRYINDEX, c->disconnected);
+	client_forget(L, c);	/* the library frees its client when this returns; C is not used below */
+	if (has)
+		call(L, 0, 0);
+}
+
+static void on_gatt_notified(struct bts_gattc *g, unsigned handle, const unsigned char *data, unsigned len, void *user)
+{
+	struct client *c = user;
+	lua_State *L = c->a->L;
+
+	(void)g;
+	if (c->notified == LUA_NOREF)
+		return;
+	lua_rawgeti(L, LUA_REGISTRYINDEX, c->notified);
+	lua_pushinteger(L, handle);
+	lua_pushlstring(L, (const char *)data, len);
+	call(L, 2, 0);	/* it may have closed the client: C is not used after it */
+}
+
+/* The request's function on the stack, and the request gone. */
+static lua_State *request_end(struct request *r)
+{
+	lua_State *L = r->a->L;
+
+	lua_rawgeti(L, LUA_REGISTRYINDEX, r->fn);
+	luaL_unref(L, LUA_REGISTRYINDEX, r->fn);
+	free(r);
+	return L;
+}
+
+static void on_gatt_read(struct bts_gattc *g, int status, const unsigned char *data, unsigned len, void *user)
+{
+	lua_State *L = request_end(user);
+
+	(void)g;
+	if (status == 0)
+		lua_pushlstring(L, (const char *)data, len);
+	else
+		lua_pushnil(L);
+	lua_pushinteger(L, status);
+	call(L, 2, 0);
+}
+
+static void on_gatt_answer(struct bts_gattc *g, int status, void *user)
+{
+	lua_State *L = request_end(user);
+
+	(void)g;
+	lua_pushinteger(L, status);
+	call(L, 1, 0);
+}
+
+/* bt:gatt_connect { address=, done=, random=, encrypted=, pair=, notified=, disconnected= } */
+static int l_gatt_connect(lua_State *L)
+{
+	struct adapter *a = adapter_at(L);
+	struct bts_gatt_target t = { 0 };
+	struct client *c;
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	lua_getfield(L, 2, "address");
+	t.address = luaL_checkstring(L, -1);
+	luaL_argcheck(L, lua_getfield(L, 2, "done") == LUA_TFUNCTION, 2, "done: a function");
+	t.random = bool_field(L, 2, "random");
+	t.security = bool_field(L, 2, "encrypted") ? BTS_SEC_ENCRYPTED : BTS_SEC_NONE;
+	t.pair = bool_field(L, 2, "pair");
+	t.connected = on_gatt_connected;
+	t.disconnected = on_gatt_disconnected;
+	t.notified = on_gatt_notified;
+	c = lua_newuserdatauv(L, sizeof(*c), 2);	/* the user values: its characteristics, its descriptors */
+	memset(c, 0, sizeof(*c));
+	c->a = a;
+	c->done = c->notified = c->disconnected = c->self = LUA_NOREF;
+	c->mtu = 23;
+	luaL_setmetatable(L, GATTC);
+	c->done = fn_field(L, 2, "done");
+	c->notified = fn_field(L, 2, "notified");
+	c->disconnected = fn_field(L, 2, "disconnected");
+	lua_pushvalue(L, -1);
+	c->self = luaL_ref(L, LUA_REGISTRYINDEX);	/* alive until the connection has ended, whatever the program keeps */
+	c->next = a->clients;
+	a->clients = c;
+	t.user = c;
+	if (bts_gatt_connect(a->b, &t) < 0) {
+		int e = errno;
+
+		client_forget(L, c);
+		errno = e;
+		return fail(L);
+	}
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
+static struct client *client_at(lua_State *L)
+{
+	return luaL_checkudata(L, 1, GATTC);
+}
+
+/* A call on a client whose connection has gone or was closed: nil, why, and the errno. */
+static int gone(lua_State *L)
+{
+	lua_pushnil(L);
+	lua_pushstring(L, not_there);
+	lua_pushinteger(L, ENOTCONN);
+	return 3;
+}
+
+static unsigned handle_at(lua_State *L, int idx)
+{
+	lua_Integer h = luaL_checkinteger(L, idx);
+
+	luaL_argcheck(L, h >= 1 && h <= 0xffff, idx, "a handle: 1 to 0xffff");
+	return (unsigned)h;
+}
+
+/* The function at IDX as a request that waits for its answer. */
+static struct request *request_new(lua_State *L, struct client *c, int idx)
+{
+	struct request *r = malloc(sizeof(*r));
+
+	if (!r) {
+		luaL_error(L, "out of memory");
+		return NULL;
+	}
+	r->a = c->a;
+	lua_pushvalue(L, idx);
+	r->fn = luaL_ref(L, LUA_REGISTRYINDEX);
+	return r;
+}
+
+/* The request was not taken: nil, why, and the errno. */
+static int request_failed(lua_State *L, struct request *r)
+{
+	int e = errno;
+
+	if (r) {
+		luaL_unref(L, LUA_REGISTRYINDEX, r->fn);
+		free(r);
+	}
+	errno = e;
+	return fail(L);
+}
+
+static int l_gattc_characteristics(lua_State *L)
+{
+	client_at(L);
+	lua_getiuservalue(L, 1, 1);
+	return 1;
+}
+
+static int l_gattc_descriptors(lua_State *L)
+{
+	client_at(L);
+	lua_getiuservalue(L, 1, 2);
+	return 1;
+}
+
+static int l_gattc_mtu(lua_State *L)
+{
+	lua_pushinteger(L, client_at(L)->mtu);
+	return 1;
+}
+
+static int l_gattc_connected(lua_State *L)
+{
+	lua_pushboolean(L, client_at(L)->g != NULL);
+	return 1;
+}
+
+/* client:read(handle, fn): fn(data, status) */
+static int l_gattc_read(lua_State *L)
+{
+	struct client *c = client_at(L);
+	unsigned handle = handle_at(L, 2);
+	struct request *r;
+
+	luaL_checktype(L, 3, LUA_TFUNCTION);
+	if (!c->g)
+		return gone(L);
+	r = request_new(L, c, 3);
+	if (bts_gattc_read(c->g, handle, on_gatt_read, r) < 0)
+		return request_failed(L, r);
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
+/* client:write(handle, data [, with_answer [, fn]]): fn(status) */
+static int l_gattc_write(lua_State *L)
+{
+	struct client *c = client_at(L);
+	unsigned handle = handle_at(L, 2);
+	size_t n;
+	const char *data = luaL_checklstring(L, 3, &n);
+	int with_answer = lua_isnoneornil(L, 4) ? 1 : lua_toboolean(L, 4);
+	struct request *r = NULL;
+
+	if (!lua_isnoneornil(L, 5))
+		luaL_checktype(L, 5, LUA_TFUNCTION);
+	if (!c->g)
+		return gone(L);
+	if (!lua_isnoneornil(L, 5))
+		r = request_new(L, c, 5);
+	if (bts_gattc_write(c->g, handle, data, n > 513 ? 513u : (unsigned)n, with_answer, r ? on_gatt_answer : NULL, r) < 0)
+		return request_failed(L, r);
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
+/* client:subscribe(handle [, on [, fn]]): fn(status) */
+static int l_gattc_subscribe(lua_State *L)
+{
+	struct client *c = client_at(L);
+	unsigned handle = handle_at(L, 2);
+	int on = lua_isnoneornil(L, 3) ? 1 : lua_toboolean(L, 3);
+	struct request *r = NULL;
+
+	if (!lua_isnoneornil(L, 4))
+		luaL_checktype(L, 4, LUA_TFUNCTION);
+	if (!c->g)
+		return gone(L);
+	if (!lua_isnoneornil(L, 4))
+		r = request_new(L, c, 4);
+	if (bts_gattc_subscribe(c->g, handle, on, r ? on_gatt_answer : NULL, r) < 0)
+		return request_failed(L, r);
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
+static int l_gattc_close(lua_State *L)
+{
+	struct client *c = client_at(L);
+
+	if (c->g) {
+		bts_gattc_close(c->g);	/* the library says no more about it, but for the answers still waited for */
+		client_forget(L, c);
+	}
+	return 0;
+}
+
 /* ---- the adapter ---- */
 
 static int l_join(lua_State *L)
@@ -689,8 +1090,18 @@ static int l_leave(lua_State *L)
 	struct adapter *a = luaL_checkudata(L, 1, ADAPTER);
 
 	if (a->b) {
-		bts_leave(a->b);	/* the items go with it; their userdata stay until the program lets go */
+		struct bts *b = a->b;
+		struct client *c;
+
+		/* the library's GATT clients go with it: a function that it calls on the way must find none to use */
+		for (c = a->clients; c; c = c->next)
+			c->g = NULL;
 		a->b = NULL;
+		bts_leave(b);	/* the items go with it: the library's part of each is gone, and theirs is let go */
+		while (a->items)
+			item_forget(L, a->items);
+		while (a->clients)
+			client_forget(L, a->clients);
 		luaL_unref(L, LUA_REGISTRYINDEX, a->on_adapter);
 		luaL_unref(L, LUA_REGISTRYINDEX, a->self);
 		a->on_adapter = a->self = LUA_NOREF;
@@ -813,13 +1224,19 @@ static int l_close(lua_State *L)
 
 static const luaL_Reg adapter_methods[] = {
 	{ "advertise", l_advertise }, { "scan", l_scan }, { "listen", l_listen }, { "pairing_window", l_pairing_window },
-	{ "gatt_service", l_gatt_service }, { "connect", l_connect }, { "forget", l_forget }, { "leave", l_leave },
+	{ "gatt_service", l_gatt_service }, { "connect", l_connect }, { "gatt_connect", l_gatt_connect }, { "forget", l_forget }, { "leave", l_leave },
 	{ "fd", l_fd }, { "dispatch", l_dispatch }, { "run", l_run }, { "info", l_info }, { "__gc", l_leave }, { "__close", l_leave },
 	{ NULL, NULL },
 };
 
 static const luaL_Reg item_methods[] = {
 	{ "remove", l_item_remove }, { "state", l_item_state }, { "number", l_item_number }, { "notify", l_item_notify }, { NULL, NULL },
+};
+
+static const luaL_Reg client_methods[] = {
+	{ "characteristics", l_gattc_characteristics }, { "descriptors", l_gattc_descriptors }, { "mtu", l_gattc_mtu },
+	{ "connected", l_gattc_connected }, { "read", l_gattc_read }, { "write", l_gattc_write }, { "subscribe", l_gattc_subscribe },
+	{ "close", l_gattc_close }, { NULL, NULL },
 };
 
 static const luaL_Reg functions[] = {
@@ -836,6 +1253,10 @@ BTS_API int luaopen_btshare(lua_State *L)
 	lua_pushvalue(L, -1);
 	lua_setfield(L, -2, "__index");
 	luaL_setfuncs(L, item_methods, 0);
+	luaL_newmetatable(L, GATTC);
+	lua_pushvalue(L, -1);
+	lua_setfield(L, -2, "__index");
+	luaL_setfuncs(L, client_methods, 0);
 	luaL_newlib(L, functions);
 	lua_pushinteger(L, bts_abi());
 	lua_setfield(L, -2, "abi");

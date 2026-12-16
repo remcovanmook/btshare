@@ -4,7 +4,8 @@
  *
  * A program that uses only some of the kinds can leave the others out of its build: compile the
  * library with BTS_NO_ADVERT, BTS_NO_SCAN, BTS_NO_LISTEN (listeners, and with them SDP),
- * BTS_NO_PAIRING or BTS_NO_GATT, and without the files of those kinds (internal.h).
+ * BTS_NO_PAIRING, BTS_NO_GATT or BTS_NO_GATT_CLIENT, and without the files of those kinds
+ * (internal.h).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -29,6 +30,9 @@ void bts_arm(struct bts *b)
 	if (due && (!first || due < first))
 		first = due;
 	due = bts_gatt_due(b);
+	if (due && (!first || due < first))
+		first = due;
+	due = bts_gattc_due(b);
 	if (due && (!first || due < first))
 		first = due;
 

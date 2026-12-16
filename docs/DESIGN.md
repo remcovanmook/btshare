@@ -72,14 +72,14 @@ A program that follows these rules can run next to any other program that follow
 2. **Only switch things on.** A program may power the adapter on and enable LE, simple pairing and Secure Connections. It never powers the adapter off and never disables a setting.
 3. **Change a temporary setting only for as long as needed, then put back the value it had.** This applies to bondable, connectable and discoverable.
 4. **Keep all keys in one shared directory**, in bluetoothd's file format, one directory per adapter and device.
-5. **Load every key in the directory, never a part.** A program that needs keys in the kernel loads all of them, because a load replaces the kernel's list. It does this before each connection, because another program may have replaced the kernel's list in the meantime.
+5. **Load every key in the directory, never a part.** A program that needs keys in the kernel loads all of them, because a load replaces the kernel's list. It does this before each connection, because another program may have replaced the kernel's list in the meantime. A list is one management command, which the kernel takes up to 1028 bytes of unless the socket's limit can be raised: where it cannot, the list is cut to what fits (28 long-term keys), the key directory's own devices first, because a list that is too long would be refused whole.
 6. **Take the directory's lock** while loading keys and while pairing and storing a new key. Without the lock, a load that started before a pairing ended would drop the new key from the kernel.
 7. **Answer only your own pairing.** The program that starts a pairing answers the confirmation request for that device and stores its keys. No program answers for a device it did not ask to pair with.
 8. **If a scan is refused as busy, listen to the scan that is running.** Never stop a scan, also not your own: it ends by itself, and another program may be waiting for its results. Filter what you receive yourself, because the kernel may report everything.
 9. **For an advertisement, claim a slot first** (see below), from the highest number down. Programs that do not follow these rules start at slot 1. Never use "remove all". Remove your own slot before exiting.
 10. **Keep your advertisement up yourself.** Add it again when a device has connected through it, when another program removed it, when the adapter refused it and when the adapter was switched on again. The kernel's answer to adding one says only that it noted the slot; whether the adapter took it shows in the traffic between the kernel and the adapter.
 11. **Claim your scan filters and remove only your own.** Remove them before exiting.
-12. **Close your channels; never disconnect the device.** The kernel ends the link when nobody uses it.
+12. **Close your channels, and end a link only when nobody uses the device.** A link carries every program's channels, and a disconnect closes them all. So each use of a device is recorded (see below), and a link is ended only by the program that takes the last record away. The kernel does not always end an unused link itself: a classic link can stay up after its last channel.
 13. **Bring a link up before asking for something on it.** Open the GATT channel to the device, which takes no packet, and make the request a moment later. A request that goes out as the link comes up can be lost.
 14. **When a link is up and a request still has no answer after a few seconds, ask again.**
 
@@ -119,6 +119,8 @@ The rules above need a few facts that the kernel does not keep: who owns an adve
     gatt/<name>        the description of one program's GATT services
     peer/<name>        one socket per program that has a GATT service
     gatt-holder        claim: this program serves GATT
+    use/<device>...    claims: one per use of a device by a program
+    interval/<name>    claims: the LE connection interval a program wants
 ```
 
 The directory is named after the adapter's address, because the kernel can give an adapter a new number after a USB reset.
@@ -157,10 +159,13 @@ GATT has a part that does not change and a part that does.
 
 **The values** change. A read, a write or a notification concerns one handle, and a handle has one owner. The holder connects to the owner's socket in `peer/` and forwards:
 
-- from holder to owner: the address of the device and the security of its link, the operation, the handle and the data
-- from owner to holder: the value or an error, and a notification whenever the owner has one
+- from holder to owner: the address of the device, the operation, the handle and the data; with a subscription, how long a notification to that device may be
+- from owner to holder: a notification for every subscribed device, or for one
+- from owner to holder: the value or an error
 
-The holder enforces the security that the description asks for. It does not need to know what a characteristic means.
+The holder enforces the security that the description asks for, so the owner is not told the security of the link. It does not need to know what a characteristic means.
+
+**A bonded device** keeps the handles it found and does not look again when it comes back. A device that wants to be told of changes subscribes to Service Changed, and the holder keeps that with the device's bond, beside its keys, together with a sum of the table as the device last saw it. When the device comes back and its link is encrypted, it is subscribed again, and it gets the indication only when the table is another one now. An indication that says nothing is not sent: Windows drops what it was doing when it gets one.
 
 Because the owners listen and the holder connects:
 
@@ -183,7 +188,7 @@ A program that only connects out does not need a socket. It follows the rules an
 
 ## The library's interface
 
-A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with `bts_forget` and the two for the event loop.
+A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with the two for the event loop and the smaller ones: what keys a device has, forgetting a device, recording the use of a device by a socket of the program's own, and the LE connection interval.
 
 ```c
 struct bts;        /* an adapter that this program has joined */
@@ -204,8 +209,19 @@ void bts_disconnect(struct bts *b, int fd);
 /* notify: a new value of a GATT characteristic, for the devices that subscribed */
 int  bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned length);
 
-/* forget the pairing with a device */
+int  bts_notify_to(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const void *data, unsigned length);
+
+/* a device's keys: what it has, and forgetting it */
+int  bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys);
 int  bts_forget(struct bts *b, const char *address);
+int  bts_forget_links(struct bts *b, const char *address);   /* and end its links */
+
+/* a socket of the program's own to a device: recorded, so that an unused link can be ended */
+struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic);
+void            bts_unuse(struct bts_use *use);
+
+/* the LE connection interval this program wants */
+int  bts_le_interval(struct bts *b, unsigned min_ms, unsigned max_ms);
 
 /* the program's event loop */
 int  bts_fd(struct bts *b);
@@ -247,6 +263,8 @@ Whether the program is the holder of a role is not visible to it. Its read and w
 
 `bts_notify` sends a new value of a GATT characteristic to the devices that subscribed to it. A program that is not the holder sends it to the holder over its peer socket.
 
+`bts_notify_to` sends it to one device, for a value that is that device's alone, such as a stream of data to it. `bts_notify_room` says how long a notification to that device may be; a longer one is refused. Nothing comes back about whether the device got it, so a program that sends a stream spaces its notifications itself.
+
 ### Connect and disconnect
 
 `bts_connect` starts opening a channel to another device. The target names the device, the kind of channel (an L2CAP PSM, an RFCOMM channel or the GATT channel), the security wanted, and a function for the result. The library loads the keys first. The result comes later, when the program runs its event loop: the channel's socket, or a failure with its reason.
@@ -257,7 +275,27 @@ The socket is an ordinary kernel socket. The program reads, writes and polls it 
 
 A target can ask for a pairing first. The library then takes the pairing claim, pairs with the device ("just works": nobody confirms a number), stores the keys and opens the channel. If the devices are paired already, the kernel says so at once. A pairing that has not ended after five seconds is cancelled and made again, up to three times (rule 14).
 
-`bts_disconnect` closes the socket. The kernel ends the link when no program has a channel on it any more. There is no call that ends a link.
+`bts_disconnect` closes the socket, and ends the device's link when nobody uses the device any more.
+
+### Who uses a device
+
+Whether a link can be ended is a question no program can answer alone: it does not see the others' channels. So each use of a device is a claim in `use/`, named after the device, the kind of link and the program. The library makes one for every channel it hands out, and takes it back in `bts_disconnect`. The holder of the GATT server makes one for a device while it has subscribed to any program's service. A program that opens a socket of its own, such as a classic L2CAP channel, which the library has no listener for, calls `bts_use` before it opens the socket and `bts_unuse` after it has closed it.
+
+Taking a use back ends the device's link on that kind of link when no other use is recorded. A use that is never taken back keeps the link up, and ends with its program. The record is made before the socket is opened, so that a program that is about to connect is seen by one that is about to end the link.
+
+### The LE connection interval
+
+The interval of LE connections is one setting for the adapter. A program states the interval it wants with `bts_le_interval`, which is a claim in `interval/`. The library gives the adapter the shortest that any program wants, and the next one when that program leaves; when none is left, the kernel's own. After a program that had a wish was killed, the next program to join puts it right.
+
+### Keys and pairing
+
+`bts_device_keys` says what keys a device has, for classic Bluetooth and for LE: whether there is one, whether a person confirmed the pairing, whether it was made with Secure Connections, and its size. It comes from the key files, through the helper for a program that is not root.
+
+A pairing window can be discoverable, so that classic devices find the adapter while it is open. It can also be asked before a new key is stored (`store`), and is told what the pairing made a key for and what the device had before. The kernel completes some pairings without asking anybody, so this is the one place where a program can refuse a new key for a device that had one already. A refused key is taken out of the kernel, its link is ended, and the stored keys are loaded again.
+
+A key file has the keys of both kinds of link. Storing a pairing replaces the keys of the kind it was over and keeps the other's.
+
+`bts_forget` removes a device's keys from the kernel and from the files: its file in the key directory, and the key groups in its file under `/var/lib/bluetooth`, from where they would be loaded again. The rest of that file is bluetoothd's and stays. `bts_forget_links` also ends the device's links.
 
 ### The event loop
 
@@ -265,9 +303,19 @@ The library starts no threads and does not block for long. `bts_fd` gives one fi
 
 `bts_events` holds the function for what no single item covers: the adapter has gone or come back, or was switched off or on.
 
+### A GATT client
+
+`bts_gatt_connect` connects to another device's GATT server. It is a connection like any other, over the GATT channel, with the same options: encryption, and a pairing first. When the channel is open the library asks the device what it has: its services, their characteristics, and the descriptors of each. Then it gives the program the client, with that table.
+
+`bts_gattc_read`, `bts_gattc_write` and `bts_gattc_subscribe` take a characteristic's handle. The protocol allows one request at a time, so the library queues them and answers each through the function given with it. A value that does not fit in one answer is read in parts, and one that does not fit in one packet is written in parts, each up to 512 bytes. A descriptor is read and written by its handle in the same way. Notifications go to the function named at the connection.
+
+The kernel gives the GATT channel to one program for each device, so two programs cannot both be GATT clients of the same device. The second is told so.
+
+On top of this, the Python module has a backend for bleak, the library that most Python programs for Bluetooth devices use. A program that uses bleak can name this backend and then runs without bluetoothd.
+
 ### What the interface leaves out
 
-- **A GATT client.** `bts_connect` gives the raw GATT channel. Discovering services and reading characteristics is a layer above. The kernel gives the GATT channel to one program per device, so two programs cannot both be GATT clients of the same device.
+
 - **Changing settings** such as the adapter's name. These are one per adapter, and the rules say to leave them alone.
 - **Pairings that a person confirms.** Every pairing is "just works".
 
@@ -283,11 +331,12 @@ There are modules for five languages in `bindings/`. Each has the same calls as 
 
 | Language | How it gets the library | A channel is |
 |---|---|---|
-| Python | It loads the shared library. Nothing is compiled. | a Python socket |
+| Python | It loads the shared library. Nothing is compiled. It also has a backend for bleak. | a Python socket |
 | Lua 5.4 | A C module that holds the library. | a file descriptor, with `read`, `write` and `close` |
 | Go | The C sources are compiled in through cgo. | an `*os.File` |
 | Rust | The crate's build compiles the C sources in. | an `OwnedFd` |
 | Node.js | A native addon that holds the library, watched in Node's own event loop. | a `Channel` that emits `'data'` |
+| MicroPython | A C module that is built into MicroPython, with the library linked in. | a file descriptor, with the module's `read` and `write` |
 
 A module describes the header's structures in its own way. `tests/abi.c` prints their layout as the C compiler has it, and the Python and Rust tests compare their description with that. A change in `btshare.h` that a module does not follow fails its test.
 
@@ -320,9 +369,9 @@ The library treats an adapter that `btconsole serve` has as it treats bluetoothd
 Not built:
 
 - **The other messages on the peer socket**: telling the other programs that keys changed, asking before a change that affects everyone, and status. Programs load the keys before each connection, so the first is not needed for that.
-- **The GATT database hash and "robust caching".** A device that remembers handles across connections is told of a change only while it is connected.
-- **GATT indications**, and long writes in parts.
-- **A GATT client**, and scanning for classic Bluetooth devices.
+- **The GATT database hash and "robust caching".** A bonded device that subscribed to Service Changed is told of a change when it comes back; one that relies on the hash is not.
+- **GATT indications** from the library's own server: a characteristic that indicates is served as one that notifies.
+- **Scanning for classic Bluetooth devices.**
 
 Not tested:
 
@@ -338,5 +387,5 @@ To decide:
 - **The shared key directory.** The library uses `/var/lib/btshare` and also reads `/var/lib/bluetooth`. The second is the obvious place for everything, but some systems start bluetoothd when they find a pairing there (the ESP32-S31 Linux image does).
 - **The times.** Three seconds before a channel is asked for again, five before a pairing is. Real answers come much sooner.
 - **A bluetoothd without an SDP server.** A join is refused when a program that does not share has the adapter, and that is told by its SDP server on PSM 1. A bluetoothd set to LE only may run none.
-- **The helper as a setuid program.** It takes a number from its caller, and for two of its actions a device's address or the keys of a pairing; no file names. It has had no review by anyone else.
+- **The helper as a setuid program.** It takes a number from its caller, and for some of its actions a device's address, the keys of a pairing or a number to keep; no file names. It answers what keys a device has with the facts, never with a key. It has had no review by anyone else.
 - **Publishing the modules** to PyPI, crates.io, npm and the Go module proxy.

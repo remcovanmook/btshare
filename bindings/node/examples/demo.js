@@ -4,14 +4,57 @@
 // Needs root, or btshare's helper.
 //
 //   node demo.js ADAPTER [DEVICE PSM]
+//
+// As a GATT client instead: it connects to a device, prints what the device has, reads what can be
+// read, and prints the notifications of some seconds.
+//
+//   node demo.js gattc ADAPTER ADDRESS
 'use strict'
 const btshare = require('../index.js')
-const [adapter, device, psm] = process.argv.slice(2)
-if (!adapter) {
-  console.error('usage: node demo.js ADAPTER [DEVICE PSM]')
+const gattc = process.argv[2] === 'gattc'
+const [adapter, device, psm] = process.argv.slice(gattc ? 3 : 2)
+if (!adapter || (gattc && !device)) {
+  console.error('usage: node demo.js ADAPTER [DEVICE PSM]\n       node demo.js gattc ADAPTER ADDRESS')
   process.exit(2)
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const hex = n => '0x' + n.toString(16).padStart(4, '0')
+
+async function client () {
+  const bt = btshare.join({ name: 'nodegattc', adapter, onAdapter: s => console.log('adapter', s) })
+  console.log(`joined ${bt.address} hci${bt.index}`)
+  try {
+    const c = await bt.gattConnect({ address: device })
+    console.log(`connected to ${c.address}, packets of ${c.mtu} bytes`)
+    c.on('notify', (handle, data) => console.log('notification', hex(handle), data.toString('hex')))
+    c.on('disconnect', () => console.log('the device has disconnected'))
+    const { read, writeNoAnswer, write, notify, indicate } = btshare.properties
+    for (const ch of c.characteristics) {
+      const can = [[read, 'read'], [writeNoAnswer, 'write-no-answer'], [write, 'write'], [notify, 'notify'], [indicate, 'indicate']]
+        .filter(([bit]) => ch.properties & bit).map(([, name]) => name).join(' ')
+      console.log(`characteristic ${hex(ch.handle)} ${ch.uuid} [${can}] in service ${hex(ch.serviceHandle)} ${ch.serviceUuid}`)
+    }
+    for (const d of c.descriptors) console.log(`descriptor ${hex(d.handle)} ${d.uuid} of ${hex(d.characteristic)}`)
+    for (const ch of c.characteristics) {
+      if (!(ch.properties & read)) continue
+      try {
+        const value = await c.read(ch.handle)
+        console.log(`read ${hex(ch.handle)}: ${value.toString('hex')} ${JSON.stringify(value.toString())}`)
+      } catch (e) { console.log(`read ${hex(ch.handle)}: ${e.message}`) }
+    }
+    for (const ch of c.characteristics) {
+      if (!(ch.properties & (notify | indicate))) continue
+      try {
+        await c.subscribe(ch.handle)
+        console.log(`subscribed to ${hex(ch.handle)}`)
+      } catch (e) { console.log(`subscribe ${hex(ch.handle)}: ${e.message}`) }
+    }
+    await sleep(6000)
+    c.close()
+    console.log('closed')
+  } catch (e) { console.log('gattc:', e.message) }
+  bt.leave()
+}
 
 async function main () {
   const bt = btshare.join({ name: 'nodedemo', adapter, onAdapter: s => console.log('adapter', s) })
@@ -58,4 +101,4 @@ async function main () {
   bt.leave()
 }
 
-main().catch(e => { console.error('demo:', e.message); process.exit(1) })
+(gattc ? client : main)().catch(e => { console.error('demo:', e.message); process.exit(1) })

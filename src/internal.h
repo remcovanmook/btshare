@@ -64,6 +64,7 @@ struct sockaddr_rc {
 #define OP_READ_INDEX_LIST	0x0003
 #define OP_READ_INFO		0x0004
 #define OP_SET_POWERED		0x0005
+#define OP_SET_DISCOVERABLE	0x0006
 #define OP_SET_CONNECTABLE	0x0007
 #define OP_SET_BONDABLE		0x0009
 #define OP_SET_SSP		0x000b
@@ -75,7 +76,9 @@ struct sockaddr_rc {
 #define OP_USER_CONFIRM_NEG	0x001d
 #define OP_SET_LE		0x000d
 #define OP_LOAD_LINK_KEYS	0x0012
+#define OP_DISCONNECT		0x0014
 #define OP_GET_CONNECTIONS	0x0015
+#define OP_SET_DEF_SYSTEM_CONFIG	0x004c
 #define OP_LOAD_LTKS		0x0013
 #define OP_SET_SC		0x002d
 #define OP_LOAD_IRKS		0x0030
@@ -107,6 +110,7 @@ struct sockaddr_rc {
 
 #define SET_POWERED		(1u << 0)
 #define SET_CONNECTABLE		(1u << 1)
+#define SET_DISCOVERABLE	(1u << 3)
 #define SET_BONDABLE		(1u << 4)
 #define SET_BREDR		(1u << 7)
 #define SET_SSP			(1u << 6)
@@ -154,6 +158,8 @@ struct bts {
 	int n_keys;
 	int member;		/* the claim that says this program has joined */
 	unsigned pending;	/* events for the program, delivered by bts_dispatch(): 1 << state */
+	struct { uint8_t addr[7]; uint8_t up; } links[8];	/* devices that came or went, for bts_dispatch() to tell */
+	int n_links;
 	uint16_t added[8];	/* adapters that appeared while ours was gone, to look at */
 	int n_added;
 	struct bts_item *items;
@@ -170,7 +176,13 @@ struct bts {
 	struct bts_pair *pair;		/* pairing.c */
 	struct bts_sdp *sdp;		/* sdp.c */
 	struct bts_gattd *gatt;		/* gatt.c */
+	struct bts_gattc *clients;	/* gattc.c */
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
+	struct bts_use *uses;	/* devices this program has a channel to (join.c) */
+	unsigned use_seq;
+	int interval;		/* the claim of the LE interval this program wants; -1: none */
+	int interval_set;	/* the adapter's interval was set from here */
+	int set_connectable;	/* "connectable" was switched on here: again when the adapter comes back */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
 
@@ -192,6 +204,8 @@ struct bts_item {
 	long until;
 	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+	int discoverable;
+	int (*store)(struct bts_item *item, const struct bts_new_key *key, void *user);
 	/* a GATT service */
 	unsigned gatt_seq;
 	int (*g_read)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user);
@@ -285,6 +299,17 @@ static inline long bts_gatt_due(struct bts *b) { (void)b; return 0; }
 static inline void bts_gatt_drop(struct bts *b) { (void)b; }
 #endif
 
+/* gattc.c */
+#ifndef BTS_NO_GATT_CLIENT
+void bts_gattc_work(struct bts *b);
+long bts_gattc_due(struct bts *b);
+void bts_gattc_drop(struct bts *b);
+#else
+static inline void bts_gattc_work(struct bts *b) { (void)b; }
+static inline long bts_gattc_due(struct bts *b) { (void)b; return 0; }
+static inline void bts_gattc_drop(struct bts *b) { (void)b; }
+#endif
+
 /* sdp.c */
 #ifndef BTS_NO_LISTEN
 int bts_sdp_publish(struct bts *b, const uint8_t *uuid, unsigned uuid_len, unsigned channel, const char *name, char *file, size_t file_len);
@@ -336,6 +361,13 @@ int bts_keys_load(struct bts *b);
 int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k);
 int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device);
 int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4]);
+extern const char *bts_bluez_keys;
+int bts_seen_get(const char *key_dir, const char *adapter, const char *device);
+int bts_seen_put(const char *key_dir, const char *adapter, const char *device, int sum);
+unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *device);
+#define BTS_KEY_PRESENT	1u
+#define BTS_KEY_AUTH	2u
+#define BTS_KEY_SC	4u
 
 /* addr.c */
 void bts_addr_str(char out[18], const uint8_t addr[6]);
@@ -352,6 +384,7 @@ long bts_pair_due(struct bts *b);
 int bts_pair_start(struct bts *b, const uint8_t peer[6], int type, void (*done)(struct bts *b, void *ctx, int status), void *ctx);
 void bts_pair_cancel(struct bts *b, void *ctx);
 void bts_pair_drop(struct bts *b);
+void bts_pair_again(struct bts *b);
 #else
 static inline struct bts_item *bts_pairing_add(struct bts *b, const struct bts_pairing *p) { (void)b; (void)p; errno = ENOSYS; return NULL; }
 static inline void bts_pairing_remove(struct bts_item *item) { (void)item; }
@@ -362,11 +395,13 @@ static inline int bts_pair_start(struct bts *b, const uint8_t peer[6], int type,
 { (void)b; (void)peer; (void)type; (void)done; (void)ctx; errno = ENOSYS; return -1; }
 static inline void bts_pair_cancel(struct bts *b, void *ctx) { (void)b; (void)ctx; }
 static inline void bts_pair_drop(struct bts *b) { (void)b; }
+static inline void bts_pair_again(struct bts *b) { (void)b; }
 #endif
 
 /* helper.c */
 int bts_helper(const char *action, int index, int *count);
 int bts_helper_msg(const char *action, int index, const char *arg, const void *msg, size_t len);
+int bts_helper_ask(const char *action, int index, const char *arg, const void *msg, size_t len, int *answer);
 int bts_send_fd(int to, int fd, int count);
 
 /* join.c */
@@ -376,6 +411,9 @@ int bts_setup(struct bts *b);
 int bts_foreign(struct bts *b);
 int bts_load_keys(struct bts *b);
 int bts_set_on(struct bts *b, unsigned op, const char *what);
+struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd);
+void bts_use_end(struct bts_use *u, int end_link);
+int bts_use_fd(struct bts *b, int fd);
 void bts_sweep(struct bts *b);
 
 #endif

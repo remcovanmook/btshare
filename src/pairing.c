@@ -32,11 +32,13 @@
 
 struct bts_pair {
 	int claim, users, bondable_was;
+	int disc_set;			/* "discoverable" was switched on for the window */
+	uint8_t asked[6];		/* the device whose pairing the window's program was asked about, */
+	int asked_on, asked_yes;	/* while its link is up, and what it said */
 	uint8_t confirm[4][7];		/* devices that the kernel asks about */
 	int n_confirm;
 	struct bts_newkeys keys;	/* of the pairing under way */
 	int dirty;
-	uint8_t told[7];		/* the device last reported as paired */
 	uint8_t failed[4][7];
 	int n_failed;
 	/* a pairing that this program started */
@@ -99,6 +101,27 @@ static void pair_end(struct bts *b)
 	pr->claim = -1;
 }
 
+/* The adapter can be found by classic devices while the window that asked for it is open. */
+static void discoverable(struct bts *b, int on)
+{
+	struct bts_pair *pr = b->pair;
+	uint8_t cp[3] = { (uint8_t)on, 0, 0 };	/* general, with no end of its own */
+
+	if (b->index < 0 || !(b->settings & SET_BREDR))
+		return;
+	if (on) {
+		if (b->settings & SET_DISCOVERABLE)
+			return;		/* it was already: not ours to take away later */
+		if (!(b->settings & SET_CONNECTABLE))	/* the kernel wants that first */
+			b->set_connectable = bts_set_on(b, OP_SET_CONNECTABLE, "connectable") == 0 || b->set_connectable;
+		if (bts_mgmt_cmd(b, (unsigned)b->index, OP_SET_DISCOVERABLE, cp, sizeof(cp), NULL, 0, NULL) == 0)
+			pr->disc_set = 1;
+	} else if (pr->disc_set) {
+		pr->disc_set = 0;
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_SET_DISCOVERABLE, cp, sizeof(cp), NULL, 0, NULL);
+	}
+}
+
 static struct bts_item *window(struct bts *b)
 {
 	struct bts_item *it;
@@ -107,6 +130,24 @@ static struct bts_item *window(struct bts *b)
 		if (it->kind == BTS_PAIRING && it->until)
 			return it;
 	return NULL;
+}
+
+/* The adapter is back, and new: what a pairing under way had switched on, again. */
+void bts_pair_again(struct bts *b)
+{
+	struct bts_pair *pr = b->pair;
+	struct bts_item *it = window(b);
+	uint8_t on = 1, io = 3;
+
+	if (!pr || !pr->users || b->index < 0)
+		return;
+	if (!(b->settings & SET_BONDABLE))
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_SET_BONDABLE, &on, 1, NULL, 0, NULL);
+	bts_mgmt_cmd(b, (unsigned)b->index, OP_SET_IO_CAPABILITY, &io, 1, NULL, 0, NULL);
+	if (it && it->discoverable) {
+		pr->disc_set = 0;
+		discoverable(b, 1);
+	}
 }
 
 /* ---- from the kernel: noted here, acted on in bts_pair_work() ---- */
@@ -156,6 +197,10 @@ void bts_pair_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n)
 			memcpy(&pr->keys.irk, p + 7, sizeof(struct irk));
 			pr->keys.has_irk = 1;
 		}
+		break;
+	case EV_DEVICE_DISCONNECTED:	/* its pairing is over: a key that comes later is another pairing's */
+		if (n >= 6 && pr->asked_on && !memcmp(p, pr->asked, 6))
+			pr->asked_on = 0;
 		break;
 	case EV_AUTH_FAILED:	/* address (7), why */
 		if (n >= 7 && pr->n_failed < 4)
@@ -222,6 +267,43 @@ void bts_pair_cancel(struct bts *b, void *ctx)
 
 /* ---- the work ---- */
 
+/* What keys a device has in the files, as bts_device_keys() says it. */
+static void had(struct bts *b, const uint8_t addr[6], struct bts_device_keys *out)
+{
+	char address[18];
+
+	bts_addr_str(address, addr);
+	bts_device_keys(b, address, out);
+}
+
+/*
+ * The window's program does not want the key: it is not stored, and the kernel, which has it
+ * already, gets the list from the files again, with what the device had before.
+ */
+static void refuse(struct bts *b)
+{
+	struct bts_pair *pr = b->pair;
+	uint8_t cp[8] = { 0 };
+
+	pr->dirty = 0;
+	/*
+	 * Out of the kernel, for the kind of link it was made for, and that link ended: it is
+	 * encrypted with the key that was refused. Then the list as the files have it.
+	 */
+	cp[7] = 1;
+	if (pr->keys.n_ltk) {
+		memcpy(cp, pr->keys.ltk[0].addr, 7);
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_UNPAIR_DEVICE, cp, sizeof(cp), NULL, 0, NULL);
+	}
+	if (pr->keys.has_lk) {
+		memcpy(cp, pr->keys.lk.addr, 6);
+		cp[6] = BDADDR_BREDR;
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_UNPAIR_DEVICE, cp, sizeof(cp), NULL, 0, NULL);
+	}
+	bts_load_keys(b);
+	memset(&pr->keys, 0, sizeof(pr->keys));
+}
+
 static void store(struct bts *b)
 {
 	struct bts_pair *pr = b->pair;
@@ -230,7 +312,8 @@ static void store(struct bts *b)
 	if (b->helped)
 		bts_helper_msg("store", b->index, NULL, &pr->keys, sizeof(pr->keys));
 	else
-		bts_keys_store(b->run, b->key_dir, b->addr_s, &pr->keys);
+		bts_keys_store(b->run, b->key_dir, b->addr_s, &pr->keys);	/* stored: what comes next is added to the file, and a later pairing of the device starts empty */
+	memset(&pr->keys, 0, sizeof(pr->keys));
 }
 
 static void tell(struct bts *b, const uint8_t addr[7], int ok)
@@ -290,10 +373,41 @@ void bts_pair_work(struct bts *b)
 	pr->n_confirm = 0;
 
 	if (pr->dirty && (pr->keys.has_lk || pr->keys.n_ltk)) {
-		store(b);
-		if (memcmp(pr->told, pr->keys.peer, 7)) {
-			memcpy(pr->told, pr->keys.peer, 7);
-			tell(b, pr->keys.peer, 1);
+		const uint8_t *id = pr->keys.n_ltk ? pr->keys.ltk[0].addr : pr->keys.has_lk ? pr->keys.lk.addr : pr->keys.peer;
+		uint8_t who[7];
+		int yes = 1, more;
+
+		/*
+		 * One pairing's keys come one after another, and the one for the other kind of link
+		 * may come after the first was stored: that is no second pairing. The program is asked
+		 * once for a device while its link is up, and its answer holds for all of it.
+		 */
+		more = pr->asked_on && !memcmp(pr->asked, id, 6);
+		memcpy(who, pr->keys.peer, 7);
+		it = window(b);
+		if (more)
+			yes = pr->asked_yes;
+		else if (it && it->store && !(pr->out_on && !memcmp(who, pr->out_peer, 6))) {
+			struct bts_new_key key = { .classic = pr->keys.has_lk, .le = pr->keys.n_ltk > 0 };
+			char address[18];
+
+			bts_addr_str(address, id);
+			key.address = address;
+			key.random = pr->keys.n_ltk ? pr->keys.ltk[0].addr[6] == BDADDR_LE_RANDOM : 0;
+			had(b, id, &key.had);
+			yes = !!it->store(it, &key, it->user);
+			if (!b->pair || !b->pair->users)
+				return;
+		}
+		memcpy(pr->asked, id, 6);
+		pr->asked_on = 1;
+		pr->asked_yes = yes;
+		if (yes)
+			store(b);
+		else
+			refuse(b);
+		if (!more) {
+			tell(b, who, yes);	/* every pairing, a device's second too */
 			if (!b->pair || !b->pair->users)
 				return;
 		}
@@ -335,6 +449,7 @@ void bts_pair_work(struct bts *b)
 	if (it && it->until > 1 && now >= it->until) {	/* the window's time is over */
 		it->until = 0;
 		it->state = BTS_ITEM_DOWN;
+		discoverable(b, 0);
 		pair_end(b);
 	}
 }
@@ -364,6 +479,10 @@ struct bts_item *bts_pairing_add(struct bts *b, const struct bts_pairing *p)
 	it->until = p->seconds ? bts_now_ms() + (long)p->seconds * 1000 : 1;	/* 1: open, with no end */
 	it->allow = p->allow;
 	it->paired = p->paired;
+	it->store = p->store;
+	it->discoverable = p->discoverable;
+	if (it->discoverable)
+		discoverable(b, 1);
 	it->state = BTS_ITEM_UP;
 	it->told = BTS_ITEM_PENDING;
 	it->next = b->items;
@@ -377,6 +496,7 @@ void bts_pairing_remove(struct bts_item *it)
 {
 	if (it->until) {
 		it->until = 0;
+		discoverable(it->b, 0);
 		pair_end(it->b);
 	}
 }
@@ -391,7 +511,19 @@ void bts_pair_drop(struct bts *b)
 
 /* ---- forgetting ---- */
 
+static int forget(struct bts *b, const char *address, int end_links);
+
 int bts_forget(struct bts *b, const char *address)
+{
+	return forget(b, address, 0);
+}
+
+int bts_forget_links(struct bts *b, const char *address)
+{
+	return forget(b, address, 1);
+}
+
+static int forget(struct bts *b, const char *address, int end_links)
 {
 	uint8_t cp[8] = { 0 }, peer[6];
 	char device[18];
@@ -403,7 +535,8 @@ int bts_forget(struct bts *b, const char *address)
 	}
 	bts_addr_str(device, peer);
 	memcpy(cp, peer, 6);
-	/* out of the kernel, on each kind of link; the links that are up stay up (rule: never disconnect) */
+	/* out of the kernel, on each kind of link; the links that are up stay up unless the program asked otherwise */
+	cp[7] = (uint8_t)(end_links ? 1 : 0);
 	for (type = BDADDR_BREDR; b->index >= 0 && type <= BDADDR_LE_RANDOM; type++) {
 		cp[6] = (uint8_t)type;
 		bts_mgmt_cmd(b, (unsigned)b->index, OP_UNPAIR_DEVICE, cp, sizeof(cp), NULL, 0, NULL);

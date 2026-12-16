@@ -25,6 +25,7 @@ pub struct bts_item {
 #[repr(C)]
 pub struct bts_events {
     pub adapter: Option<unsafe extern "C" fn(*mut bts, c_int, *mut c_void)>,
+    pub link: Option<unsafe extern "C" fn(*mut bts, *const bts_peer, c_int, *mut c_void)>,
 }
 
 #[repr(C)]
@@ -95,6 +96,8 @@ pub struct bts_pairing {
     pub seconds: c_uint,
     pub allow: Option<unsafe extern "C" fn(*mut bts_item, *const bts_peer, *mut c_void) -> c_int>,
     pub paired: Option<unsafe extern "C" fn(*mut bts_item, *const bts_peer, c_int, *mut c_void)>,
+    pub discoverable: c_int,
+    pub store: Option<unsafe extern "C" fn(*mut bts_item, *const c_void, *mut c_void) -> c_int>,
 }
 
 #[repr(C)]
@@ -168,6 +171,47 @@ pub struct bts_target {
     pub user: *mut c_void,
 }
 
+/// A characteristic of another device, from the GATT client.
+#[repr(C)]
+pub struct bts_gattc_chrc {
+    pub handle: c_uint,
+    pub properties: c_uint,
+    pub uuid: [u8; 16],
+    pub uuid_len: c_uint,
+    pub service: [u8; 16],
+    pub service_len: c_uint,
+    pub service_handle: c_uint,
+}
+
+#[repr(C)]
+pub struct bts_gattc {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct bts_gatt_target {
+    pub address: *const c_char,
+    pub random: c_int,
+    pub security: c_int,
+    pub pair: c_int,
+    pub connected: Option<unsafe extern "C" fn(*mut bts, *mut bts_gattc, *mut c_void)>,
+    pub disconnected: Option<unsafe extern "C" fn(*mut bts_gattc, *mut c_void)>,
+    pub notified: Option<unsafe extern "C" fn(*mut bts_gattc, c_uint, *const u8, c_uint, *mut c_void)>,
+    pub user: *mut c_void,
+}
+
+/// A descriptor of one of another device's characteristics.
+#[repr(C)]
+pub struct bts_gattc_desc {
+    pub handle: c_uint,
+    pub characteristic: c_uint,
+    pub uuid: [u8; 16],
+    pub uuid_len: c_uint,
+}
+
+pub type bts_gattc_read_done = unsafe extern "C" fn(*mut bts_gattc, c_int, *const u8, c_uint, *mut c_void);
+pub type bts_gattc_done = unsafe extern "C" fn(*mut bts_gattc, c_int, *mut c_void);
+
 #[repr(C)]
 pub struct pollfd {
     pub fd: c_int,
@@ -187,6 +231,14 @@ extern "C" {
     pub fn bts_number(item: *const bts_item) -> c_uint;
     pub fn bts_notify(item: *mut bts_item, chrc: c_uint, data: *const c_void, len: c_uint) -> c_int;
     pub fn bts_connect(b: *mut bts, target: *const bts_target) -> c_int;
+    pub fn bts_gatt_connect(b: *mut bts, target: *const bts_gatt_target) -> c_int;
+    pub fn bts_gattc_table(g: *const bts_gattc, chrcs: *mut *const bts_gattc_chrc) -> c_uint;
+    pub fn bts_gattc_descriptors(g: *const bts_gattc, descs: *mut *const bts_gattc_desc) -> c_uint;
+    pub fn bts_gattc_mtu(g: *const bts_gattc) -> c_uint;
+    pub fn bts_gattc_read(g: *mut bts_gattc, handle: c_uint, done: Option<bts_gattc_read_done>, user: *mut c_void) -> c_int;
+    pub fn bts_gattc_write(g: *mut bts_gattc, handle: c_uint, data: *const c_void, len: c_uint, with_answer: c_int, done: Option<bts_gattc_done>, user: *mut c_void) -> c_int;
+    pub fn bts_gattc_subscribe(g: *mut bts_gattc, handle: c_uint, on: c_int, done: Option<bts_gattc_done>, user: *mut c_void) -> c_int;
+    pub fn bts_gattc_close(g: *mut bts_gattc);
     pub fn bts_disconnect(b: *mut bts, fd: c_int);
     pub fn bts_forget(b: *mut bts, address: *const c_char) -> c_int;
     pub fn bts_adapter(b: *const bts) -> *const c_char;

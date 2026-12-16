@@ -59,6 +59,76 @@ int main(void)
 	CHECK("bluetoothd's directory adds its devices, but not one we have", n[0] == 3 && n[1] == 1 && n[2] == 4 && n[3] == 1);
 	bts_keys_count(ours, theirs, "BB:BB:BB:BB:BB:BB", n);
 	CHECK("another adapter has none of them", n[0] == 0);
+	/* what keys a device has */
+	{
+		unsigned k;
+
+		bts_bluez_keys = theirs;
+		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "11:11:11:11:11:11");
+		CHECK("a device's keys: classic with Secure Connections and authenticated (type 8), 16 bytes",
+		      (k & 0xffff) == (BTS_KEY_PRESENT | BTS_KEY_AUTH | BTS_KEY_SC | 16u << 8));
+		CHECK("and LE, not authenticated, 16 bytes", k >> 16 == (BTS_KEY_PRESENT | 16u << 8));
+		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "22:22:22:22:22:22");
+		CHECK("a device with only an LE key, authenticated", k == (BTS_KEY_PRESENT | BTS_KEY_AUTH | 16u << 8) << 16);
+		CHECK("a device only bluetoothd knows", bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "55:55:55:55:55:55") >> 16 & BTS_KEY_PRESENT);
+		CHECK("a device without keys, and one that is not there", !bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "33:33:33:33:33:33") &&
+		      !bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "99:99:99:99:99:99"));
+	}
+	/* storing a pairing keeps what the device had for the other kind of link */
+	{
+		struct bts_newkeys nk;
+		unsigned k;
+		char run[] = "/tmp/btshare-run-XXXXXX";
+
+		if (!mkdtemp(run))
+			return 1;
+		memset(&nk, 0, sizeof(nk));
+		memcpy(nk.peer, "\x22\x22\x22\x22\x22\x22\x00", 7);
+		nk.has_lk = 1;
+		memcpy(nk.lk.addr, nk.peer, 7);
+		nk.lk.type = 7;
+		CHECK("a classic key is stored for a device that had an LE key", bts_keys_store(run, ours, "AA:AA:AA:AA:AA:AA", &nk) == 0);
+		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "22:22:22:22:22:22");
+		CHECK("it has both now: the LE key was kept", (k & BTS_KEY_PRESENT) && (k & BTS_KEY_SC) && (k >> 16 & BTS_KEY_PRESENT) && (k >> 16 & BTS_KEY_AUTH));
+		memcpy(nk.peer, "\x55\x55\x55\x55\x55\x55\x00", 7);
+		memcpy(nk.lk.addr, nk.peer, 7);
+		bts_keys_store(run, ours, "AA:AA:AA:AA:AA:AA", &nk);
+		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "55:55:55:55:55:55");
+		CHECK("a device whose LE key was bluetoothd's keeps it in our file", (k & BTS_KEY_PRESENT) && (k >> 16 & BTS_KEY_PRESENT));
+		memset(&nk, 0, sizeof(nk));
+		memcpy(nk.peer, "\x22\x22\x22\x22\x22\x22\x02", 7);
+		nk.n_ltk = 1;
+		memcpy(nk.ltk[0].addr, nk.peer, 7);
+		nk.ltk[0].type = 2;
+		nk.ltk[0].enc_size = 16;
+		bts_keys_store(run, ours, "AA:AA:AA:AA:AA:AA", &nk);
+		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "22:22:22:22:22:22");
+		CHECK("a new LE key replaces the LE key and keeps the classic one", (k & BTS_KEY_PRESENT) && (k >> 16 & BTS_KEY_SC) && !(k >> 16 & BTS_KEY_AUTH));
+
+		/* forgetting: our file, and the keys in bluetoothd's */
+		CHECK("forget a device in both directories", bts_keys_forget(run, ours, "AA:AA:AA:AA:AA:AA", "11:11:11:11:11:11") == 0);
+		CHECK("it has no keys left in either", !bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "11:11:11:11:11:11"));
+		put(theirs, "66:66:66:66:66:66", both);
+		bts_keys_forget(run, ours, "AA:AA:AA:AA:AA:AA", "66:66:66:66:66:66");
+		{
+			char path[400], text[600] = "";
+			FILE *f;
+
+			snprintf(path, sizeof(path), "%s/AA:AA:AA:AA:AA:AA/66:66:66:66:66:66/info", theirs);
+			f = fopen(path, "r");
+			if (f) {
+				text[fread(text, 1, sizeof(text) - 1, f)] = 0;
+				fclose(f);
+			}
+			CHECK("bluetoothd's file keeps what is not a key", !strcmp(text, "[General]\nName=box\nAddressType=public\n"));
+		}
+		bts_keys_count(ours, theirs, "AA:AA:AA:AA:AA:AA", n);
+		CHECK("and the device is not loaded any more", !bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "66:66:66:66:66:66"));
+		CHECK("forgetting a device that is not there is no failure", bts_keys_forget(run, ours, "AA:AA:AA:AA:AA:AA", "99:99:99:99:99:99") == 0);
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", run);
+		if (system(cmd))
+			return 1;
+	}
 	snprintf(cmd, sizeof(cmd), "rm -rf %s %s", ours, theirs);
 	if (system(cmd))
 		return 1;

@@ -12,7 +12,7 @@ fn main() {
     if let Some(helper) = std::env::var_os("BTSHARE_HELPER") {
         build.define("BTS_HELPER", format!("\"{}\"", helper.to_string_lossy()).as_str());
     }
-    for f in ["claim", "mgmt", "addr", "keys", "join", "item", "advert", "scan", "channel", "pairing", "sdp", "gatt", "helper"] {
+    for f in ["claim", "mgmt", "addr", "keys", "join", "item", "advert", "scan", "channel", "pairing", "sdp", "gatt", "gattc", "helper"] {
         let path = top.join("src").join(format!("{f}.c"));
         println!("cargo:rerun-if-changed={}", path.display());
         build.file(path);

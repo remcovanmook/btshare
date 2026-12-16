@@ -31,9 +31,45 @@ bt.Run(10*time.Second, nil)
 | `GattService(uuid, []Characteristic)` | Offers a GATT service. `item.Notify` sends a new value. |
 | `PairingWindow(PairingWindow)` | Lets other devices pair with this machine. |
 | `Connect(Target, done)` and `ConnectWait(Target, timeout)` | Open a channel to a device, with a pairing first if asked. |
+| `GattConnect(GattTarget, done)` and `GattConnectWait(GattTarget, timeout)` | Connect to a device's GATT server and read what it has. |
 | `Forget(address)` | Removes a pairing. |
 
 A channel is an `*os.File`. It can be read and written from a goroutine of its own, with deadlines.
+
+## The GATT client
+
+`GattConnect` connects to another device's GATT server and finds out what the device has. The result comes from `Dispatch`, to the function that was given: a `*GattClient`, or an error. `GattConnectWait` does the same and runs the adapter until the result is there.
+
+```go
+c, err := bt.GattConnectWait(btshare.GattTarget{
+	Address:      "C0:11:22:33:44:55",
+	Random:       true,
+	OnNotify:     func(handle uint, data []byte) { fmt.Printf("%#x: %q\n", handle, data) },
+	OnDisconnect: func() { fmt.Println("the device has gone") },
+}, 30*time.Second)
+if err != nil {
+	log.Fatal(err)
+}
+for _, ch := range c.Characteristics() {
+	fmt.Println(ch.Handle, ch.UUID, ch.Properties, ch.ServiceUUID)
+	if ch.Properties&btshare.PropRead != 0 {
+		c.Read(ch.Handle, func(data []byte, err error) { fmt.Println(data, err) })
+	}
+	if ch.Properties&btshare.PropNotify != 0 {
+		c.Subscribe(ch.Handle, true, nil)
+	}
+}
+bt.Run(10*time.Second, nil)
+c.Close()
+```
+
+`Characteristics()` gives every characteristic with its handle, its properties, its UUID and the service it is in. `Descriptors()` gives the descriptors, each with the handle of the characteristic it belongs to. `MTU()` is the size of a packet on the connection.
+
+`Read`, `Write` and `Subscribe` take a handle and a function, which may be nil. They return an error when the request could not be made. When it could, the function is called later, from `Dispatch`, with how it went: nil, an `ATTError` with the device's error code when the device refused, or an `*btshare.Error` when the connection went before the answer came. A write with `withAnswer` set to false is sent and not confirmed, and it has to fit in one packet.
+
+Notifications and indications go to `OnNotify`. `OnDisconnect` is called when the connection goes; it is not called after `Close` or `Leave`. A client that was closed, or whose connection has gone, returns an error with `syscall.ENOTCONN` from every call. The kernel lets one program at a time be the GATT client of a device, so a second connection to the same device fails with `EBUSY`.
+
+`demo gattc ADAPTER ADDRESS` in `examples/demo` shows all of this against a real device.
 
 ## One goroutine
 

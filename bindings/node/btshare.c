@@ -8,6 +8,11 @@
  * channel is a Bluetooth socket, which Node's net module does not take, so the addon also reads
  * and writes those (channel*).
  *
+ * A GATT client (gattc*) is in two hands: the library's, until the connection has ended, and the
+ * program's, until its object has been collected. What is kept for it here is freed when both
+ * have let go, so a client that has closed or gone can still be asked, and says that it is not
+ * there.
+ *
  * Every function here is called on Node's main thread, and so is the library.
  */
 #define _GNU_SOURCE
@@ -29,6 +34,7 @@ struct adapter {
 	struct bts *b;
 	uv_poll_t poll;
 	napi_ref on_adapter;
+	struct gattc *clients;	/* the ones the library still has */
 };
 
 struct item {
@@ -47,6 +53,15 @@ struct channel {
 struct pending {
 	struct adapter *a;
 	napi_ref done;
+};
+
+struct gattc {
+	struct gattc *next;
+	struct adapter *a;	/* not to be used when the library has let go: the adapter may have gone */
+	struct bts_gattc *g;	/* NULL while it connects, and when it has ended */
+	napi_ref connected, disconnected, notified;
+	int held;		/* the library may still call */
+	int collected;		/* the program's object has gone */
 };
 
 /* ---- small things ---- */
@@ -350,6 +365,128 @@ static void on_done(struct bts *b, int fd, void *user)
 	END(env);
 }
 
+/* An error with the library's words and .errno, for a function that hears how it went. */
+static napi_value failure(napi_env env, int e)
+{
+	napi_value err, code;
+
+	napi_create_error(env, NULL, str(env, bts_why()), &err);
+	napi_create_int32(env, e, &code);
+	napi_set_named_property(env, err, "errno", code);
+	return err;
+}
+
+/* The library has let go of a client: it calls no more. The functions go, and the rest when the program's object has. */
+static void gattc_release(napi_env env, struct gattc *c, int unlink)
+{
+	struct gattc **at;
+
+	if (!c->held)
+		return;
+	c->held = 0;
+	c->g = NULL;
+	if (unlink) {
+		for (at = &c->a->clients; *at && *at != c; at = &(*at)->next)
+			;
+		if (*at)
+			*at = c->next;
+	}
+	c->a = NULL;
+	if (c->connected)
+		napi_delete_reference(env, c->connected);
+	if (c->disconnected)
+		napi_delete_reference(env, c->disconnected);
+	if (c->notified)
+		napi_delete_reference(env, c->notified);
+	c->connected = c->disconnected = c->notified = NULL;
+	if (c->collected)
+		free(c);
+}
+
+/* connected(error): null, or why not. */
+static void on_gattc_connected(struct bts *b, struct bts_gattc *g, void *user)
+{
+	struct gattc *c = user;
+	napi_env env = c->a->env;
+	int e = errno;
+	napi_value arg;
+
+	(void)b;
+	SCOPE(env);
+	if (g) {
+		c->g = g;
+		napi_get_null(env, &arg);
+		call(env, c->connected, 1, &arg);	/* the program may close it in there */
+	} else {
+		arg = failure(env, e);
+		call(env, c->connected, 1, &arg);
+		gattc_release(env, c, 1);	/* the library frees its own after this */
+	}
+	END(env);
+}
+
+static void on_gattc_disconnected(struct bts_gattc *g, void *user)
+{
+	struct gattc *c = user;
+	napi_env env = c->a->env;
+
+	(void)g;
+	SCOPE(env);
+	c->g = NULL;	/* from here on a call finds no client, also one from the function below */
+	call(env, c->disconnected, 0, NULL);
+	gattc_release(env, c, 1);
+	END(env);
+}
+
+static void on_gattc_notified(struct bts_gattc *g, unsigned handle, const unsigned char *data, unsigned len, void *user)
+{
+	struct gattc *c = user;
+	napi_env env = c->a->env;
+	napi_value argv[2];
+
+	(void)g;
+	SCOPE(env);
+	napi_create_uint32(env, handle, &argv[0]);
+	napi_create_buffer_copy(env, len, data, NULL, &argv[1]);
+	call(env, c->notified, 2, argv);
+	END(env);
+}
+
+/* The answer to a read: done(status, buffer), the buffer null when the status is not 0. Also called when the connection ends first. */
+static void on_gattc_read(struct bts_gattc *g, int status, const unsigned char *data, unsigned len, void *user)
+{
+	struct pending *p = user;
+	napi_env env = p->a->env;
+	napi_value argv[2];
+
+	(void)g;
+	SCOPE(env);
+	napi_create_int32(env, status, &argv[0]);
+	if (status)
+		napi_get_null(env, &argv[1]);
+	else
+		napi_create_buffer_copy(env, len, data, NULL, &argv[1]);
+	call(env, p->done, 2, argv);
+	napi_delete_reference(env, p->done);
+	free(p);
+	END(env);
+}
+
+static void on_gattc_done(struct bts_gattc *g, int status, void *user)
+{
+	struct pending *p = user;
+	napi_env env = p->a->env;
+	napi_value arg;
+
+	(void)g;
+	SCOPE(env);
+	napi_create_int32(env, status, &arg);
+	call(env, p->done, 1, &arg);
+	napi_delete_reference(env, p->done);
+	free(p);
+	END(env);
+}
+
 /* ---- the adapter ---- */
 
 static void on_poll(uv_poll_t *h, int status, int events)
@@ -430,8 +567,14 @@ static napi_value js_leave(napi_env env, napi_callback_info info)
 	    !a || !a->b)
 		return undefined(env);
 	uv_poll_stop(&a->poll);
-	bts_leave(a->b);
+	bts_leave(a->b);	/* the reads and writes that wait are answered in here: the connection has gone */
 	a->b = NULL;
+	while (a->clients) {	/* the library has freed its clients, without a word */
+		struct gattc *c = a->clients;
+
+		a->clients = c->next;
+		gattc_release(env, c, 0);
+	}
 	if (a->on_adapter)
 		napi_delete_reference(env, a->on_adapter);
 	uv_close((uv_handle_t *)&a->poll, closed);	/* frees the adapter when the loop has let go of it */
@@ -699,6 +842,267 @@ static napi_value js_forget(napi_env env, napi_callback_info info)
 	return undefined(env);
 }
 
+/* ---- a GATT client ---- */
+
+static void gattc_collected(napi_env env, void *data, void *hint)
+{
+	struct gattc *c = data;
+
+	(void)env;
+	(void)hint;
+	c->collected = 1;
+	if (!c->held)
+		free(c);
+}
+
+/*
+ * gattConnect(adapter, options): the client, which is not there until options.connected(error)
+ * has been called with null. After that, options.notified(handle, buffer), and
+ * options.disconnected() when the connection has gone from the other side.
+ */
+static napi_value js_gatt_connect(napi_env env, napi_callback_info info)
+{
+	size_t argc = 2;
+	napi_value argv[2], out;
+	struct adapter *a = adapter_arg(env, info, &argc, argv);
+	char address[32];
+	struct bts_gatt_target t = { .address = address, .connected = on_gattc_connected, .disconnected = on_gattc_disconnected,
+				     .notified = on_gattc_notified };
+	struct gattc *c;
+
+	if (!a)
+		return NULL;
+	if (argc < 2 || !get_str(env, argv[1], "address", address, sizeof(address))) {
+		napi_throw_type_error(env, NULL, "btshare: a GATT connection needs an address");
+		return NULL;
+	}
+	t.random = get_bool(env, argv[1], "random");
+	t.security = get_bool(env, argv[1], "encrypted") ? BTS_SEC_ENCRYPTED : BTS_SEC_NONE;
+	t.pair = get_bool(env, argv[1], "pair");
+	c = calloc(1, sizeof(*c));
+	if (!c)
+		return NULL;
+	if (napi_create_external(env, c, gattc_collected, NULL, &out) != napi_ok) {
+		free(c);
+		napi_throw_error(env, NULL, "btshare: no room for a GATT client");
+		return NULL;
+	}
+	/* from here on C is freed when OUT is collected, and not before the library has let go of it */
+	c->a = a;
+	c->connected = get_fn(env, argv[1], "connected");
+	c->disconnected = get_fn(env, argv[1], "disconnected");
+	c->notified = get_fn(env, argv[1], "notified");
+	c->held = 1;
+	c->next = a->clients;
+	a->clients = c;
+	t.user = c;
+	if (bts_gatt_connect(a->b, &t) < 0) {
+		int e = errno;
+
+		gattc_release(env, c, 1);
+		errno = e;
+		return fail(env);
+	}
+	return out;
+}
+
+/* The client of a call, or NULL with an exception when it is not connected: closed, gone, or not there yet. */
+static struct gattc *gattc_arg(napi_env env, napi_callback_info info, size_t *argc, napi_value *argv, size_t need)
+{
+	struct gattc *c = NULL;
+	napi_value msg, err, code;
+
+	if (napi_get_cb_info(env, info, argc, argv, NULL, NULL) != napi_ok || *argc < need) {
+		napi_throw_type_error(env, NULL, "btshare: a call on a GATT client lacks an argument");
+		return NULL;
+	}
+	if (napi_get_value_external(env, argv[0], (void **)&c) == napi_ok && c && c->g)
+		return c;
+	napi_create_string_utf8(env, "the GATT connection is not there", NAPI_AUTO_LENGTH, &msg);
+	napi_create_error(env, NULL, msg, &err);
+	napi_create_int32(env, ENOTCONN, &code);
+	napi_set_named_property(env, err, "errno", code);
+	napi_throw(env, err);
+	return NULL;
+}
+
+static napi_value uuid_buffer(napi_env env, const unsigned char *uuid, unsigned len)
+{
+	napi_value v;
+
+	if (len != 2 && len != 16)	/* a characteristic outside every service that was found has none */
+		napi_get_null(env, &v);
+	else
+		napi_create_buffer_copy(env, len, uuid, NULL, &v);
+	return v;
+}
+
+static void set_uint(napi_env env, napi_value o, const char *name, unsigned n)
+{
+	napi_value v;
+
+	napi_create_uint32(env, n, &v);
+	napi_set_named_property(env, o, name, v);
+}
+
+/* gattcTable(client): { mtu, characteristics, descriptors }, the UUIDs as Buffers. */
+static napi_value js_gattc_table(napi_env env, napi_callback_info info)
+{
+	size_t argc = 1;
+	napi_value argv[1], out, list, o;
+	struct gattc *c = gattc_arg(env, info, &argc, argv, 1);
+	const struct bts_gattc_chrc *chrcs;
+	const struct bts_gattc_desc *descs;
+	unsigned n, k;
+
+	if (!c)
+		return NULL;
+	CHECK(napi_create_object(env, &out));
+	set_uint(env, out, "mtu", bts_gattc_mtu(c->g));
+	n = bts_gattc_table(c->g, &chrcs);
+	CHECK(napi_create_array_with_length(env, n, &list));
+	for (k = 0; k < n; k++) {
+		CHECK(napi_create_object(env, &o));
+		set_uint(env, o, "handle", chrcs[k].handle);
+		set_uint(env, o, "properties", chrcs[k].properties);
+		napi_set_named_property(env, o, "uuid", uuid_buffer(env, chrcs[k].uuid, chrcs[k].uuid_len));
+		napi_set_named_property(env, o, "serviceUuid", uuid_buffer(env, chrcs[k].service, chrcs[k].service_len));
+		set_uint(env, o, "serviceHandle", chrcs[k].service_handle);
+		napi_set_element(env, list, k, o);
+	}
+	napi_set_named_property(env, out, "characteristics", list);
+	n = bts_gattc_descriptors(c->g, &descs);
+	CHECK(napi_create_array_with_length(env, n, &list));
+	for (k = 0; k < n; k++) {
+		CHECK(napi_create_object(env, &o));
+		set_uint(env, o, "handle", descs[k].handle);
+		set_uint(env, o, "characteristic", descs[k].characteristic);
+		napi_set_named_property(env, o, "uuid", uuid_buffer(env, descs[k].uuid, descs[k].uuid_len));
+		napi_set_element(env, list, k, o);
+	}
+	napi_set_named_property(env, out, "descriptors", list);
+	return out;
+}
+
+/* The function that hears the answer of a request, kept until the library has called it: it always does, if only at the end. */
+static struct pending *gattc_pending(napi_env env, struct gattc *c, napi_value fn)
+{
+	struct pending *p;
+	napi_valuetype t;
+
+	if (napi_typeof(env, fn, &t) != napi_ok || t != napi_function) {
+		napi_throw_type_error(env, NULL, "btshare: a request of a GATT client needs a function for the answer");
+		return NULL;
+	}
+	p = calloc(1, sizeof(*p));
+	if (!p || napi_create_reference(env, fn, 1, &p->done) != napi_ok) {
+		free(p);
+		napi_throw_error(env, NULL, "btshare: no room for a request");
+		return NULL;
+	}
+	p->a = c->a;
+	return p;
+}
+
+static napi_value gattc_asked(napi_env env, struct pending *p, int r)
+{
+	if (r < 0) {
+		int e = errno;
+
+		napi_delete_reference(env, p->done);
+		free(p);
+		errno = e;
+		return fail(env);
+	}
+	return undefined(env);
+}
+
+/* gattcRead(client, handle, done): done(status, buffer). */
+static napi_value js_gattc_read(napi_env env, napi_callback_info info)
+{
+	size_t argc = 3;
+	napi_value argv[3];
+	struct gattc *c = gattc_arg(env, info, &argc, argv, 3);
+	uint32_t handle = 0;
+	struct pending *p;
+
+	if (!c)
+		return NULL;
+	if (napi_get_value_uint32(env, argv[1], &handle) != napi_ok) {
+		napi_throw_type_error(env, NULL, "btshare: a handle is a number");
+		return NULL;
+	}
+	p = gattc_pending(env, c, argv[2]);
+	if (!p)
+		return NULL;
+	return gattc_asked(env, p, bts_gattc_read(c->g, handle, on_gattc_read, p));
+}
+
+/* gattcWrite(client, handle, buffer, withAnswer, done): done(status). */
+static napi_value js_gattc_write(napi_env env, napi_callback_info info)
+{
+	size_t argc = 5, n;
+	napi_value argv[5];
+	struct gattc *c = gattc_arg(env, info, &argc, argv, 5);
+	uint32_t handle = 0;
+	bool with_answer = true;
+	struct pending *p;
+	void *data;
+
+	if (!c)
+		return NULL;
+	if (napi_get_value_uint32(env, argv[1], &handle) != napi_ok || napi_get_buffer_info(env, argv[2], &data, &n) != napi_ok ||
+	    napi_get_value_bool(env, argv[3], &with_answer) != napi_ok) {
+		napi_throw_type_error(env, NULL, "btshare: gattcWrite(client, handle, buffer, withAnswer, done)");
+		return NULL;
+	}
+	if (n > 512) {	/* the library's own limit, and its word for it; here so that the length fits its unsigned */
+		napi_throw_range_error(env, NULL, "btshare: a write holds at most 512 bytes");
+		return NULL;
+	}
+	p = gattc_pending(env, c, argv[4]);
+	if (!p)
+		return NULL;
+	return gattc_asked(env, p, bts_gattc_write(c->g, handle, data, (unsigned)n, with_answer, on_gattc_done, p));
+}
+
+/* gattcSubscribe(client, handle, on, done): done(status). */
+static napi_value js_gattc_subscribe(napi_env env, napi_callback_info info)
+{
+	size_t argc = 4;
+	napi_value argv[4];
+	struct gattc *c = gattc_arg(env, info, &argc, argv, 4);
+	uint32_t handle = 0;
+	bool on = true;
+	struct pending *p;
+
+	if (!c)
+		return NULL;
+	if (napi_get_value_uint32(env, argv[1], &handle) != napi_ok || napi_get_value_bool(env, argv[2], &on) != napi_ok) {
+		napi_throw_type_error(env, NULL, "btshare: gattcSubscribe(client, handle, on, done)");
+		return NULL;
+	}
+	p = gattc_pending(env, c, argv[3]);
+	if (!p)
+		return NULL;
+	return gattc_asked(env, p, bts_gattc_subscribe(c->g, handle, on, on_gattc_done, p));
+}
+
+/* gattcClose(client): ends it from this side. What still waits for an answer hears -1, a little later; nothing else is called. */
+static napi_value js_gattc_close(napi_env env, napi_callback_info info)
+{
+	size_t argc = 1;
+	napi_value argv[1];
+	struct gattc *c = NULL;
+
+	if (napi_get_cb_info(env, info, &argc, argv, NULL, NULL) != napi_ok || argc < 1 ||
+	    napi_get_value_external(env, argv[0], (void **)&c) != napi_ok || !c || !c->g)
+		return undefined(env);
+	bts_gattc_close(c->g);	/* the library frees it from its next round, and calls neither disconnected nor notified again */
+	gattc_release(env, c, 1);
+	return undefined(env);
+}
+
 /* ---- channels ---- */
 
 static void channel_poll(uv_poll_t *h, int status, int events)
@@ -809,6 +1213,8 @@ static napi_value init(napi_env env, napi_value exports)
 		{ "remove", js_remove }, { "state", js_state }, { "number", js_number }, { "notify", js_notify },
 		{ "connect", js_connect }, { "forget", js_forget }, { "channelOpen", js_channel_open },
 		{ "channelWrite", js_channel_write }, { "channelClose", js_channel_close },
+		{ "gattConnect", js_gatt_connect }, { "gattcTable", js_gattc_table }, { "gattcRead", js_gattc_read },
+		{ "gattcWrite", js_gattc_write }, { "gattcSubscribe", js_gattc_subscribe }, { "gattcClose", js_gattc_close },
 	};
 	napi_value v;
 	size_t k;

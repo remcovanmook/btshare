@@ -102,8 +102,21 @@ int bts_helper(const char *action, int index, int *count)
  */
 int bts_helper_msg(const char *action, int index, const char *arg, const void *msg, size_t len)
 {
+	int r = -1;
+
+	if (bts_helper_ask(action, index, arg, msg, len, &r) < 0)
+		r = -1;
+	if (r != 0)
+		bts_fail(EPERM, "%s could not %s", getenv("BTSHARE_HELPER") ? getenv("BTSHARE_HELPER") : BTS_HELPER,
+			 !strcmp(action, "store") ? "store the keys" : "remove the keys");
+	return r == 0 ? 0 : -1;
+}
+
+/* The same, for an action that answers with a number ("keys": what keys a device has). 0, or -1. */
+int bts_helper_ask(const char *action, int index, const char *arg, const void *msg, size_t len, int *answer)
+{
 	const char *path = getenv("BTSHARE_HELPER") ? getenv("BTSHARE_HELPER") : BTS_HELPER;
-	int sv[2], status, r = -1;
+	int sv[2], status, r = -1, got = 0;
 	char num[12];
 	pid_t pid;
 
@@ -126,12 +139,10 @@ int bts_helper_msg(const char *action, int index, const char *arg, const void *m
 	}
 	close(sv[1]);
 	if (!msg || send(sv[0], msg, len, MSG_NOSIGNAL) == (ssize_t)len)
-		if (recv(sv[0], &r, sizeof(r), 0) != (ssize_t)sizeof(r))
-			r = -1;
+		got = recv(sv[0], &r, sizeof(r), 0) == (ssize_t)sizeof(r);
 	close(sv[0]);
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
-	if (r != 0)
-		bts_fail(EPERM, "%s could not %s", path, !strcmp(action, "store") ? "store the keys" : "remove the keys");
-	return r == 0 ? 0 : -1;
+	*answer = r;
+	return got ? 0 : -1;
 }

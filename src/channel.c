@@ -119,7 +119,7 @@ struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
 	}
 	/* a device can only open an RFCOMM channel on an adapter that answers when it is called */
 	if (l->transport == BTS_RFCOMM && b->index >= 0 && (b->settings & SET_BREDR) && !(b->settings & SET_CONNECTABLE))
-		bts_set_on(b, OP_SET_CONNECTABLE, "connectable");
+		b->set_connectable = bts_set_on(b, OP_SET_CONNECTABLE, "connectable") == 0 || b->set_connectable;
 	it->b = b;
 	it->kind = BTS_LISTEN;
 	it->claim = -1;
@@ -187,6 +187,13 @@ again:
 		bts_addr_str(address, it->transport == BTS_RFCOMM ? a.rc.rc_bdaddr : a.l2.l2_bdaddr);
 		peer.address = address;
 		peer.random = it->transport != BTS_RFCOMM && a.l2.l2_bdaddr_type == BDADDR_LE_RANDOM;
+		{	/* the channel is a use of the device, until bts_disconnect() */
+			uint8_t who[7];
+
+			memcpy(who, it->transport == BTS_RFCOMM ? a.rc.rc_bdaddr : a.l2.l2_bdaddr, 6);
+			who[6] = (uint8_t)(it->transport == BTS_RFCOMM ? BDADDR_BREDR : a.l2.l2_bdaddr_type);
+			bts_use_add(b, who, fd);
+		}
 		it->accepted(it, fd, &peer, it->user);
 		if (gen != b->generation)
 			goto again;
@@ -222,11 +229,15 @@ struct bts_attempt {
 };
 
 /* One try: a socket, connecting. 0, or -1 with bts_why(). */
+static void link_close(struct bts *b, struct bts_attempt *at);
+
 static int attempt_start(struct bts *b, struct bts_attempt *at)
 {
 	struct epoll_event ev = { .events = EPOLLOUT };
 	int fd, r;
 
+	if (at->transport == BTS_GATT)
+		link_close(b, at);	/* a device has one GATT channel: the one that brought the link up makes way */
 	fd = channel_socket(at->transport, at->security);
 	if (fd < 0)
 		return -1;
@@ -390,7 +401,12 @@ int bts_connect(struct bts *b, const struct bts_target *t)
 		return -1;
 	}
 	at->link_fd = -1;
-	if (at->transport == BTS_L2CAP && !linked_now(b, at->peer))
+	/*
+	 * An L2CAP channel's request and a pairing's are the first packet on a new link, which the
+	 * device may lose: the link first. (An RFCOMM link is classic Bluetooth, and a GATT channel
+	 * that does not pair sends nothing by itself.)
+	 */
+	if ((at->transport == BTS_L2CAP || (at->transport == BTS_GATT && at->pair > 0)) && !linked_now(b, at->peer))
 		link_first(b, at);
 	if (at->link_fd < 0 && proceed(b, at) < 0) {
 		free(at);
@@ -527,6 +543,13 @@ report:
 			explain(at->address, e);
 		else if (fd < 0)
 			errno = at->err;	/* bts_why() still has the words */
+		if (fd >= 0) {
+			uint8_t who[7];
+
+			memcpy(who, at->peer, 6);
+			who[6] = (uint8_t)(at->transport == BTS_RFCOMM ? BDADDR_BREDR : at->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC);
+			bts_use_add(b, who, fd);
+		}
 		at->done(b, fd, at->user);	/* it may connect again, or leave */
 		free(at);
 		goto again;
@@ -548,8 +571,9 @@ void bts_connect_drop(struct bts *b)
 	}
 }
 
+/* Close a channel that btshare handed out. The device's link is ended when nobody uses it any more. */
 void bts_disconnect(struct bts *b, int fd)
 {
-	(void)b;
-	close(fd);
+	close(fd);	/* first: the kernel is to see the channel gone before the link is asked about */
+	bts_use_fd(b, fd);
 }

@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <endian.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,7 +113,26 @@ int bts_set_on(struct bts *b, unsigned op, const char *what)
  * (bluetoothd's). A program of ours that serves SDP has a record in sdp/ to show for it.
  * 1, 0, or -1: not for this program to find out (the PSM is root's).
  */
+static int foreign_once(struct bts *b);
+
+/*
+ * The test binds the PSM itself for a moment, so two programs that join at the same moment see
+ * each other's test: "taken, and by none of ours" is only believed when it stays that way.
+ */
 int bts_foreign(struct bts *b)
+{
+	int i, r = 0;
+
+	for (i = 0; i < 4; i++) {
+		r = foreign_once(b);
+		if (r != 1)
+			break;
+		usleep(40000 + (unsigned)(getpid() % 7) * 10000);
+	}
+	return r;
+}
+
+static int foreign_once(struct bts *b)
 {
 	char dir[PATH_LEN], path[PATH_LEN + 300];
 	struct dirent *e;
@@ -269,14 +289,201 @@ static void drop_peers(struct bts *b)
 }
 
 /* Clean up after the programs that have gone without leaving. */
+/* ---- the LE connection interval: the shortest that a program wants ---- */
+
+static void interval_apply(struct bts *b)
+{
+	char dir[PATH_LEN], path[PATH_LEN + 256];
+	unsigned min = 0, max = 0;
+	struct dirent *e;
+	uint8_t cp[10];
+	DIR *d;
+
+	if (b->index < 0)
+		return;
+	snprintf(dir, sizeof(dir), "%s/interval", b->run);
+	d = opendir(dir);
+	while (d && (e = readdir(d))) {
+		uint16_t want[2];
+		int fd;
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		if (bts_claim_alive(path) != 1)
+			continue;
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		if (read(fd, want, sizeof(want)) == (ssize_t)sizeof(want) && want[0] >= 6 && want[0] <= want[1] && want[1] <= 3200 &&
+		    (!min || want[0] < min || (want[0] == min && want[1] < max))) {
+			min = want[0];
+			max = want[1];
+		}
+		close(fd);
+	}
+	if (d)
+		closedir(d);
+	if (!min) {
+		if (!b->interval_set)
+			return;		/* never changed here: the adapter's is not ours to put back */
+		min = 24, max = 40;	/* the kernel's own: 30 to 50 ms */
+	}
+	b->interval_set = 1;
+	cp[0] = 0x17, cp[1] = 0, cp[2] = 2, cp[3] = (uint8_t)min, cp[4] = (uint8_t)(min >> 8);	/* in units of 1.25 ms */
+	cp[5] = 0x18, cp[6] = 0, cp[7] = 2, cp[8] = (uint8_t)max, cp[9] = (uint8_t)(max >> 8);
+	bts_mgmt_cmd(b, (unsigned)b->index, OP_SET_DEF_SYSTEM_CONFIG, cp, sizeof(cp), NULL, 0, NULL);
+}
+
+int bts_le_interval(struct bts *b, unsigned min_ms, unsigned max_ms)
+{
+	uint16_t want[2] = { (uint16_t)(min_ms * 4 / 5), (uint16_t)(max_ms * 4 / 5) };
+	char dir[PATH_LEN];
+
+	if ((min_ms || max_ms) && (want[0] < 6 || want[0] > want[1] || max_ms > 4000)) {
+		bts_fail(EINVAL, "an LE connection interval: 7.5 to 4000 ms, the shortest first");
+		return -1;
+	}
+	snprintf(dir, sizeof(dir), "%s/interval", b->run);
+	if (b->interval >= 0)
+		bts_release(dir, b->name, b->interval);
+	b->interval = -1;
+	if (min_ms) {
+		b->interval = bts_claim_data(dir, b->name, want, sizeof(want));
+		if (b->interval < 0) {
+			bts_fail(errno, "%s/%s: %s", dir, b->name, strerror(errno));
+			return -1;
+		}
+	}
+	b->interval_set = 1;	/* from now on the setting is btshare's programs' */
+	interval_apply(b);
+	return 0;
+}
+
+/* ---- who uses a device: so that a link nobody uses can be ended ---- */
+
+struct bts_use {
+	struct bts *b;
+	struct bts_use *next;
+	int claim, fd;		/* fd: the channel it was recorded for, -1: the program's own doing */
+	uint8_t addr[7];
+	char file[80];
+};
+
+/* Is a use of the device on the same kind of link recorded, other than U's own record? */
+static int used(struct bts_use *u)
+{
+	char dir[PATH_LEN], path[PATH_LEN + 256];
+	struct dirent *e;
+	int yes = 0;
+	DIR *d;
+
+	snprintf(dir, sizeof(dir), "%s/use", u->b->run);
+	d = opendir(dir);
+	while (d && !yes && (e = readdir(d))) {
+		/* <device>.<kind of address>.<program>.<number>: classic is kind 0, LE the others */
+		if (strncmp(e->d_name, u->file, 17) || strlen(e->d_name) < 20 || !strcmp(e->d_name, u->file) ||
+		    (e->d_name[18] == '0') != (u->file[18] == '0'))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		yes = bts_claim_alive(path) == 1;
+	}
+	if (d)
+		closedir(d);
+	return yes;
+}
+
+struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd)
+{
+	struct bts_use *u = calloc(1, sizeof(*u));
+	char dir[PATH_LEN], device[18];
+
+	if (!u)
+		return NULL;
+	u->b = b;
+	u->fd = fd;
+	memcpy(u->addr, addr, 7);
+	bts_addr_str(device, addr);
+	snprintf(u->file, sizeof(u->file), "%s.%u.%s.%u", device, addr[6], b->name, b->use_seq++);
+	snprintf(dir, sizeof(dir), "%s/use", b->run);
+	u->claim = bts_claim(dir, u->file, b->name);
+	if (u->claim < 0) {
+		bts_fail(errno, "%s/%s: %s", dir, u->file, strerror(errno));
+		free(u);
+		return NULL;
+	}
+	u->next = b->uses;
+	b->uses = u;
+	return u;
+}
+
+/* Take a use back. END_LINK: and when no other is recorded, end the device's link. */
+void bts_use_end(struct bts_use *u, int end_link)
+{
+	struct bts *b = u->b;
+	struct bts_use **at;
+	char dir[PATH_LEN];
+
+	for (at = &b->uses; *at && *at != u; at = &(*at)->next)
+		;
+	if (*at)
+		*at = u->next;
+	snprintf(dir, sizeof(dir), "%s/use", b->run);
+	bts_release(dir, u->file, u->claim);
+	if (end_link && b->index >= 0 && !used(u))
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_DISCONNECT, u->addr, 7, NULL, 0, NULL);
+	free(u);
+}
+
+/* A channel that btshare handed out is closed: its record. 1 when there was one. */
+int bts_use_fd(struct bts *b, int fd)
+{
+	struct bts_use *u;
+
+	for (u = b->uses; u; u = u->next)
+		if (u->fd == fd) {
+			bts_use_end(u, 1);
+			return 1;
+		}
+	return 0;
+}
+
+struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic)
+{
+	uint8_t addr[7];
+
+	if (!peer || bts_addr_parse(peer->address, addr) < 0) {
+		bts_fail(EINVAL, "a device's address: AA:BB:CC:DD:EE:FF");
+		return NULL;
+	}
+	addr[6] = (uint8_t)(classic ? BDADDR_BREDR : peer->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC);
+	return bts_use_add(b, addr, -1);
+}
+
+void bts_unuse(struct bts_use *use)
+{
+	if (use)
+		bts_use_end(use, 1);
+}
+
+/* A program that had a wish has gone without taking it back: the adapter's interval is still its doing. */
+static void drop_interval(struct bts *b, const char *name)
+{
+	(void)name;
+	b->interval_set = 1;
+}
+
 void bts_sweep(struct bts *b)
 {
 	sweep_dir(b, "adv", drop_advert);
 	sweep_dir(b, "monitor", drop_monitor);
 	sweep_dir(b, "sdp", NULL);
 	sweep_dir(b, "gatt", NULL);
+	sweep_dir(b, "use", NULL);
+	sweep_dir(b, "interval", drop_interval);
 	sweep_dir(b, "member", NULL);
 	drop_peers(b);
+	interval_apply(b);	/* a program that wanted a short one may have gone */
 }
 
 /*
@@ -285,7 +492,7 @@ void bts_sweep(struct bts *b)
  */
 int bts_dirs(struct bts *b, const char *run_dir, long group)
 {
-	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer" };
+	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer", "/use", "/interval" };
 	char path[PATH_LEN];
 	size_t i;
 
@@ -336,7 +543,7 @@ struct bts *bts_join(const struct bts_config *c)
 	b = calloc(1, sizeof(*b));
 	if (!b)
 		return NULL;
-	b->mgmt = b->ep = b->member = b->timer = b->watch = -1;
+	b->mgmt = b->ep = b->member = b->timer = b->watch = b->interval = -1;
 	b->index = -1;
 	b->events = c->events;
 	b->user = c->user;
@@ -410,6 +617,12 @@ void bts_leave(struct bts *b)
 	if (!b)
 		return;
 	bts_gatt_drop(b);	/* first: it hands the GATT server's place to another program, with what is connected */
+	while (b->uses)
+		bts_use_end(b->uses, 0);	/* the program's channels close with it: the kernel ends what is left unused */
+	if (b->interval >= 0) {
+		bts_le_interval(b, 0, 0);	/* and the adapter gets what the others want */
+	}
+	bts_gattc_drop(b);
 	bts_connect_drop(b);
 	while (b->items)
 		bts_remove(b->items);
@@ -458,6 +671,37 @@ int bts_keys(const struct bts *b)
 	return b->n_keys;
 }
 
+static void key_from(struct bts_key *k, unsigned bits)
+{
+	k->present = !!(bits & BTS_KEY_PRESENT);
+	k->authenticated = !!(bits & BTS_KEY_AUTH);
+	k->secure_connections = !!(bits & BTS_KEY_SC);
+	k->size = k->present ? bits >> 8 & 0xff : 0;
+}
+
+int bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys)
+{
+	uint8_t peer[6];
+	char device[18];
+	int bits = 0;
+
+	memset(keys, 0, sizeof(*keys));
+	if (!address || bts_addr_parse(address, peer) < 0) {
+		bts_fail(EINVAL, "a device's address: AA:BB:CC:DD:EE:FF");
+		return -1;
+	}
+	bts_addr_str(device, peer);
+	if (!b->helped)
+		bits = (int)bts_keys_of(b->key_dir, b->addr_s, device);
+	else if (bts_helper_ask("keys", b->index, device, NULL, 0, &bits) < 0) {
+		bts_fail(EPERM, "the helper did not say what keys %s has", device);
+		return -1;
+	}
+	key_from(&keys->classic, (unsigned)bits & 0xffff);
+	key_from(&keys->le, (unsigned)bits >> 16);
+	return 0;
+}
+
 /*
  * An event from the kernel that is no answer to a command. It may arrive while a command waits
  * for its answer, so nothing is sent from here: what there is to do waits for bts_dispatch().
@@ -491,6 +735,11 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 		b->settings = now;
 		break;
 	default:
+		if ((ev == EV_DEVICE_CONNECTED || ev == EV_DEVICE_DISCONNECTED) && n >= 7 && b->events && b->events->link &&
+		    b->n_links < (int)(sizeof(b->links) / sizeof(b->links[0]))) {
+			memcpy(b->links[b->n_links].addr, p, 7);
+			b->links[b->n_links++].up = ev == EV_DEVICE_CONNECTED;
+		}
 		bts_advert_event(b, ev, p, n);
 		bts_scan_event(b, ev, p, n);
 		bts_connect_event(b, ev, p, n);
@@ -521,6 +770,10 @@ int bts_dispatch(struct bts *b)
 		b->index = (int)index;
 		b->n_added = 0;
 		bts_setup(b);
+		/* what was switched on for the program's items is off on an adapter that is new */
+		if (b->set_connectable && (b->settings & SET_BREDR) && !(b->settings & SET_CONNECTABLE))
+			bts_set_on(b, OP_SET_CONNECTABLE, "connectable");
+		bts_pair_again(b);
 		b->pending |= 1u << BTS_ADAPTER_BACK;
 		b->pending &= ~(1u << BTS_ADAPTER_ON);	/* the setup's own doing */
 	}
@@ -545,6 +798,7 @@ int bts_dispatch(struct bts *b)
 		bts_pair_work(b);
 		bts_sdp_work(b);
 		bts_gatt_work(b);
+		bts_gattc_work(b);
 		bts_connect_work(b);
 		bts_arm(b);
 	} while (b->pending & ~handled);
@@ -555,6 +809,17 @@ int bts_dispatch(struct bts *b)
 	for (i = 0; i < sizeof(order) / sizeof(order[0]); i++)
 		if ((pending & 1u << order[i]) && b->events && b->events->adapter)
 			b->events->adapter(b, order[i], b->user);
+	while (b->n_links) {	/* in the order they happened */
+		struct bts_peer peer;
+		char address[18];
+		int up = b->links[0].up;
+
+		bts_addr_str(address, b->links[0].addr);
+		peer.address = address;
+		peer.random = b->links[0].addr[6] == BDADDR_LE_RANDOM;
+		memmove(b->links, b->links + 1, (size_t)--b->n_links * sizeof(b->links[0]));
+		b->events->link(b, &peer, up, b->user);
+	}
 	/* a notice may remove items, its own too: start again after each */
 	for (it = b->items; it; it = it ? it->next : b->items)
 		if (it->state != it->told) {

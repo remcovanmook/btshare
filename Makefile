@@ -7,9 +7,10 @@ PREFIX     ?= /usr/local
 LIBEXECDIR ?= $(PREFIX)/libexec
 # The group whose members may use Bluetooth without being root: it may run the helper.
 GROUP      ?= bluetooth
+PYTHON     ?= python3
 ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"'
 
-SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/item.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/gatt.c src/helper.c
+SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/item.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/gatt.c src/gattc.c src/helper.c
 OBJ = $(SRC:src/%.c=obj/%.o)
 
 SO  = libbtshare.so.0
@@ -58,9 +59,9 @@ SMALL_1 = claim mgmt addr keys join item scan channel pairing helper
 SMALL_2 = claim mgmt addr keys join item channel pairing helper
 check-small:
 	@mkdir -p obj/small1 obj/small2
-	@for f in $(SMALL_1); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_LISTEN -DBTS_NO_GATT -c -o obj/small1/$$f.o src/$$f.c || exit 1; done
+	@for f in $(SMALL_1); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_LISTEN -DBTS_NO_GATT -DBTS_NO_GATT_CLIENT -c -o obj/small1/$$f.o src/$$f.c || exit 1; done
 	$(CC) $(ALL) $(LDFLAGS) -o obj/small1/small tests/small.c obj/small1/*.o
-	@for f in $(SMALL_2); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_SCAN -DBTS_NO_LISTEN -DBTS_NO_GATT -c -o obj/small2/$$f.o src/$$f.c || exit 1; done
+	@for f in $(SMALL_2); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_SCAN -DBTS_NO_LISTEN -DBTS_NO_GATT -DBTS_NO_GATT_CLIENT -c -o obj/small2/$$f.o src/$$f.c || exit 1; done
 	$(CC) $(ALL) $(LDFLAGS) -o obj/small2/small tests/small.c obj/small2/*.o
 	@echo "ok: the library builds and links with kinds left out"
 
@@ -73,7 +74,7 @@ obj/abi: tests/abi.c include/btshare.h
 # Python: the module loads the shared library. No Bluetooth needed.
 check-python: $(SO) obj/abi
 	BTSHARE_LIB=$(CURDIR)/$(SO) BTSHARE_ABI_TOOL=$(CURDIR)/obj/abi PYTHONPATH=bindings/python \
-		python3 -m unittest discover -s bindings/python/tests -v
+		$(PYTHON) -m unittest discover -s bindings/python/tests -v
 
 # Lua: a module that holds the library.
 check-lua:
@@ -89,6 +90,18 @@ check-rust: obj/abi
 check-node:
 	$(MAKE) -C bindings/node check
 
+# MicroPython: its Unix port, fetched and built with the module in it.
+check-micropython: libbtshare.a
+	$(MAKE) -C bindings/micropython check
+
+# Programs written for other Bluetooth stacks, built on the library: each layer's check builds one
+# of that stack's own examples, unchanged. They fetch the stack's headers.
+check-nimble: libbtshare.a
+	$(MAKE) -C compat/nimble check
+
+check-bluedroid: libbtshare.a
+	$(MAKE) -C compat/bluedroid check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
@@ -103,4 +116,5 @@ install: all
 clean:
 	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small check-python check-lua check-go check-rust check-node install clean
+.PHONY: all check check-small check-python check-lua check-go check-rust check-node check-micropython check-nimble check-bluedroid \
+	install clean

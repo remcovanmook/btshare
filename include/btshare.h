@@ -42,8 +42,12 @@ enum bts_adapter_state {
 	BTS_ADAPTER_ON,		/* switched on again by somebody */
 };
 
+struct bts_peer;
+
 struct bts_events {
 	void (*adapter)(struct bts *b, enum bts_adapter_state state, void *user);
+	/* A device has connected to the adapter, or has gone (UP 0): any device, on any program's doing. */
+	void (*link)(struct bts *b, const struct bts_peer *peer, int up, void *user);
 };
 
 struct bts_config {
@@ -208,10 +212,45 @@ struct bts_listen {
  *
  * For a device to pair over LE the adapter must be reachable: add a connectable advertisement.
  */
+struct bts_key {
+	int present;
+	int authenticated;	/* a person confirmed the pairing */
+	int secure_connections;
+	unsigned size;		/* the key's, in bytes: 7 to 16 */
+};
+struct bts_device_keys {
+	struct bts_key classic, le;
+};
+/* A key that a pairing has made, before it is stored. */
+struct bts_new_key {
+	const char *address;
+	int random;
+	int classic, le;		/* what the pairing made a key for: one, or both when one key came from the other */
+	struct bts_device_keys had;	/* what the device had before */
+};
+/*
+ * More of a window:
+ *
+ * DISCOVERABLE: the adapter can be found by classic devices that search, for as long as the
+ * window is open. It is put back as it was afterwards.
+ *
+ * STORE, if given, is asked before the key of a pairing is stored, and answers 1 or 0. It is asked
+ * once for a device while its link is up: the keys of one pairing come one after another, and
+ * its answer holds for all of them. On 0 the
+ * key is not stored, the device's link is ended, and the kernel gets back the keys that the
+ * device had. The kernel does not
+ * ask before every pairing (a classic "just works" one goes by ALLOW unseen), so this is where a
+ * program can refuse a new key for a device that had one already.
+ *
+ * PAIRED is called for each pairing that was stored, also a device's second, and with OK 0 for
+ * one that failed or was refused.
+ */
 struct bts_pairing {
 	unsigned seconds;
 	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+	int discoverable;
+	int (*store)(struct bts_item *item, const struct bts_new_key *key, void *user);
 };
 
 /*
@@ -270,9 +309,24 @@ BTS_API struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
 BTS_API void bts_remove(struct bts_item *item);
 BTS_API enum bts_item_state bts_state(const struct bts_item *item);
 BTS_API unsigned bts_number(const struct bts_item *item);	/* a listener's PSM or channel */
+/*
+ * The handle that devices see for the value of characteristic CHRC of a GATT service. It follows
+ * from the program's name, so it is the same on every run; when two services on the adapter fall
+ * on the same place, the one read second is moved, and this is then not where it is.
+ */
+BTS_API unsigned bts_gatt_handle(const struct bts_item *item, unsigned chrc);
 
 /* Notify: a new value of characteristic CHRC of a GATT service, to the devices that subscribed. 0, or -1. */
 BTS_API int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);
+/*
+ * The same to one device, for a value that is that device's alone (a stream of data to it). It
+ * fails when the device has not subscribed, and with EMSGSIZE when the value is longer than one
+ * notification to that device holds: bts_notify_room() says how long that is, from the moment
+ * SUBSCRIBED is called for the device (0: it has not subscribed). Nothing says whether the device
+ * got it: a program that sends a stream spaces its notifications itself.
+ */
+BTS_API int bts_notify_to(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const void *data, unsigned len);
+BTS_API unsigned bts_notify_room(const struct bts_item *item, unsigned chrc, const struct bts_peer *peer);
 
 /*
  * Connect and disconnect.
@@ -309,11 +363,112 @@ struct bts_target {
 BTS_API int bts_connect(struct bts *b, const struct bts_target *target);
 
 /*
+ * A GATT client: the services of another device.
+ *
+ * bts_gatt_connect() connects to a device's GATT server and finds out what it has. The result
+ * comes from bts_dispatch(), to CONNECTED: the client, or NULL with errno and bts_why(). The
+ * kernel lets one program at a time be the GATT client of a device: a second one gets EBUSY.
+ *
+ * bts_gattc_table() gives what was found: every characteristic, with the service it is in. A
+ * characteristic is named by its handle in the calls below.
+ *
+ * A read or a write is asked for, and answered later, from bts_dispatch(), through the function
+ * given with it: STATUS is 0, or the device's error code (an ATT error, such as 0x05 for
+ * "insufficient authentication"), or -1 when the connection has gone. A value that does not fit
+ * in one answer is read in parts, up to 512 bytes, and a write WITH_ANSWER that does not fit in
+ * one packet is sent in parts, up to 512 bytes. A write WITH_ANSWER 0 is sent and not answered,
+ * and has to fit in a packet.
+ *
+ * bts_gattc_subscribe() asks for a characteristic's notifications, which go to NOTIFIED.
+ *
+ * DISCONNECTED tells that the connection has gone. The client is not to be used after that
+ * function returns, nor after bts_gattc_close(), which ends it from this side.
+ */
+struct bts_gattc;
+
+struct bts_gattc_chrc {
+	unsigned handle;		/* of its value: what read, write and subscribe take */
+	unsigned properties;		/* BTS_CHRC_*, as the device says */
+	unsigned char uuid[16];		/* as it is written; UUID_LEN is 2 or 16 */
+	unsigned uuid_len;
+	unsigned char service[16];	/* the service it is in */
+	unsigned service_len;
+	unsigned service_handle;
+};
+
+struct bts_gatt_target {
+	const char *address;
+	int random;
+	enum bts_security security;
+	int pair;		/* pair first, if the devices are not paired */
+	void (*connected)(struct bts *b, struct bts_gattc *g, void *user);
+	void (*disconnected)(struct bts_gattc *g, void *user);	/* or NULL */
+	void (*notified)(struct bts_gattc *g, unsigned handle, const unsigned char *data, unsigned len, void *user);	/* or NULL */
+	void *user;
+};
+
+BTS_API int bts_gatt_connect(struct bts *b, const struct bts_gatt_target *target);
+BTS_API unsigned bts_gattc_table(const struct bts_gattc *g, const struct bts_gattc_chrc **chrcs);	/* how many */
+/*
+ * The descriptors that the device's characteristics have: what says more about a characteristic,
+ * such as its description for people or its format. A descriptor is read and written by its
+ * handle, as a characteristic's value is. The one a device subscribes with is among them, and
+ * bts_gattc_subscribe() writes it.
+ */
+struct bts_gattc_desc {
+	unsigned handle;
+	unsigned characteristic;	/* the handle of the characteristic it belongs to */
+	unsigned char uuid[16];		/* as it is written; UUID_LEN is 2 or 16 */
+	unsigned uuid_len;
+};
+BTS_API unsigned bts_gattc_descriptors(const struct bts_gattc *g, const struct bts_gattc_desc **descs);	/* how many */
+BTS_API unsigned bts_gattc_mtu(const struct bts_gattc *g);
+BTS_API int bts_gattc_read(struct bts_gattc *g, unsigned handle,
+			   void (*done)(struct bts_gattc *g, int status, const unsigned char *data, unsigned len, void *user), void *user);
+BTS_API int bts_gattc_write(struct bts_gattc *g, unsigned handle, const void *data, unsigned len, int with_answer,
+			    void (*done)(struct bts_gattc *g, int status, void *user), void *user);
+BTS_API int bts_gattc_subscribe(struct bts_gattc *g, unsigned handle, int on,
+				void (*done)(struct bts_gattc *g, int status, void *user), void *user);
+BTS_API void bts_gattc_close(struct bts_gattc *g);
+
+/*
  * Forget the pairing with a device: its keys go from the kernel and from the key directory.
  * 0, or -1 with errno and bts_why().
  */
 BTS_API int bts_forget(struct bts *b, const char *address);
+/* The same, and the device's links are ended: for a device that is to be kept out from now. */
+BTS_API int bts_forget_links(struct bts *b, const char *address);
+/*
+ * What keys a device has, for classic Bluetooth and for LE: from the key files, which a program
+ * need not be able to read itself. 0, or -1 with bts_why().
+ */
+BTS_API int bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys);
 BTS_API void bts_disconnect(struct bts *b, int fd);
+/*
+ * Links, when a program has sockets of its own.
+ *
+ * A link to a device is shared by every program that has a channel on it, and no program can
+ * see another's channels. So that a link nobody uses any more can be ended, each use of a device
+ * is recorded. btshare records the channels it hands out, from the moment it does until
+ * bts_disconnect(). A program that opens a socket of its own (a classic L2CAP channel, say)
+ * records it itself: bts_use() before it opens the socket, which it binds to bts_adapter() as
+ * for any socket to a device on this adapter, and bts_unuse() after it has closed it.
+ *
+ * bts_unuse() and bts_disconnect() end the device's link when no use of it is recorded any more,
+ * by this program or another. A use that is never taken back keeps the link: it ends with its
+ * program. CLASSIC: the link of classic Bluetooth, and not the LE one.
+ */
+struct bts_use;
+BTS_API struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic);
+BTS_API void bts_unuse(struct bts_use *use);
+/*
+ * The interval of LE connections, which is one setting for the adapter: the time between two
+ * moments at which the devices can exchange data. A program says what it wants, in milliseconds
+ * (7.5 to 4000; the kernel's own is 30 to 50), and the adapter gets the shortest that any of its
+ * programs wants. 0 and 0: this program has no wish any more. It holds for connections made
+ * from then on. 0, or -1 with bts_why().
+ */
+BTS_API int bts_le_interval(struct bts *b, unsigned min_ms, unsigned max_ms);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */
 BTS_API const char *bts_adapter(const struct bts *b);

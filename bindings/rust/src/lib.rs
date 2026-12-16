@@ -15,15 +15,16 @@
 //! The library starts no threads. The closures that a program gives are called from
 //! [`Adapter::dispatch`], and so from [`Adapter::run`]. An adapter stays on the thread that
 //! joined it. An item is removed when it is dropped, and the adapter is left when it is dropped.
+//! A [`GattClient`] is closed when it is dropped.
 //!
 //! `docs/DESIGN.md` in the repository says what the library does and why.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::fmt;
 use std::marker::PhantomData;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 #[doc(hidden)]
@@ -92,6 +93,24 @@ impl Uuid {
 
     fn reversed(&self) -> Vec<u8> {
         self.0.iter().rev().copied().collect()
+    }
+
+    /// The bytes, as the UUID is written.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// As [`Uuid::parse`] takes it: `ff10` or `6e400001-b5a3-f393-e0a9-e50e24dcca9e`.
+impl fmt::Display for Uuid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, b) in self.0.iter().enumerate() {
+            if self.0.len() == 16 && matches!(i, 4 | 6 | 8 | 10) {
+                f.write_str("-")?;
+            }
+            write!(f, "{b:02x}")?;
+        }
+        Ok(())
     }
 }
 
@@ -189,6 +208,345 @@ pub struct Target<'a> {
     pub pair: bool,
 }
 
+/// A GATT connection to open.
+#[derive(Default)]
+pub struct GattTarget<'a> {
+    pub address: &'a str,
+    /// An LE random address: a scan says so.
+    pub random: bool,
+    pub encrypted: bool,
+    /// Pair first, if the devices are not paired.
+    pub pair: bool,
+}
+
+/// A characteristic of another device, as its GATT server describes it. `read`, `write` and
+/// `subscribe` of a [`GattClient`] take its `handle`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCharacteristic {
+    pub handle: u32,
+    /// The bits that the device gives: 0x02 read, 0x04 write without an answer, 0x08 write, 0x10 notify, 0x20 indicate.
+    pub properties: u32,
+    pub uuid: Uuid,
+    /// The service that the characteristic is in.
+    pub service_uuid: Uuid,
+    pub service_handle: u32,
+}
+
+impl RemoteCharacteristic {
+    pub fn readable(&self) -> bool {
+        self.properties & 0x02 != 0
+    }
+
+    pub fn writable(&self) -> bool {
+        self.properties & 0x08 != 0
+    }
+
+    pub fn writable_without_answer(&self) -> bool {
+        self.properties & 0x04 != 0
+    }
+
+    /// It notifies or indicates: `subscribe` asks for whichever the device has.
+    pub fn notifies(&self) -> bool {
+        self.properties & 0x30 != 0
+    }
+}
+
+/// A descriptor of another device's characteristic. It is read and written by its handle, as a
+/// characteristic's value is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDescriptor {
+    pub handle: u32,
+    /// The handle of the characteristic that it belongs to.
+    pub characteristic: u32,
+    pub uuid: Uuid,
+}
+
+/// Why a read, a write or a subscription did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GattError {
+    /// The device refused, with this error code of the Attribute Protocol (0x05: it wants the
+    /// link authenticated first).
+    Device(u8),
+    /// The connection went before the answer came.
+    Disconnected,
+}
+
+impl fmt::Display for GattError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GattError::Device(code) => write!(f, "the device refused, with error {code:#04x}"),
+            GattError::Disconnected => f.write_str("the GATT connection has gone"),
+        }
+    }
+}
+
+impl std::error::Error for GattError {}
+
+/// How a read, a write or a subscription went.
+pub type GattResult<T> = std::result::Result<T, GattError>;
+
+fn gatt_status(status: c_int) -> GattResult<()> {
+    match status {
+        0 => Ok(()),
+        s if s < 0 => Err(GattError::Disconnected),
+        s => Err(GattError::Device(s as u8)),
+    }
+}
+
+/// The clients that the library may still call for. The adapter has them, so that none outlives it there.
+type Clients = RefCell<Vec<Rc<ClientState>>>;
+
+/// What a GATT client is here. The library has its address, without owning it: the adapter's
+/// list owns it for as long as the library can call with it.
+struct ClientState {
+    /// The library's client; null before the connection is there, and after it has ended.
+    g: Cell<*mut ffi::bts_gattc>,
+    address: String,
+    mtu: Cell<u32>,
+    characteristics: RefCell<Vec<RemoteCharacteristic>>,
+    descriptors: RefCell<Vec<RemoteDescriptor>>,
+    connected: RefCell<Option<Box<dyn FnOnce(Result<GattClient>)>>>,
+    notify: RefCell<Option<Box<dyn FnMut(u32, &[u8])>>>,
+    disconnect: RefCell<Option<Box<dyn FnOnce()>>>,
+    clients: Weak<Clients>,
+}
+
+impl ClientState {
+    /// The library does not call with this client any more, and is not called with it: out of the adapter's list.
+    fn over(self: &Rc<Self>) {
+        self.g.set(std::ptr::null_mut());
+        let mine = self.clients.upgrade().and_then(|all| {
+            let mut all = all.borrow_mut();
+            let at = all.iter().position(|c| Rc::ptr_eq(c, self));
+            at.map(|at| all.swap_remove(at))
+        });
+        drop(mine); // with the list free again: what is dropped here may close another client
+    }
+
+    /// The closures go, and with them what they hold: a client of its own in one would keep itself for ever.
+    fn forget_closures(&self) {
+        let notify = self.notify.borrow_mut().take();
+        let disconnect = self.disconnect.borrow_mut().take();
+        let connected = self.connected.borrow_mut().take();
+        drop((notify, disconnect, connected));
+    }
+}
+
+/// A connection to another device's GATT server. [`Adapter::gatt_connect`] makes one.
+///
+/// `read`, `write` and `subscribe` take a characteristic's handle and a closure that hears how it
+/// went, from `dispatch`. The connection is closed when the client is dropped. After that, and
+/// after the device has gone, each of them gives an error with errno `ENOTCONN` (107).
+pub struct GattClient {
+    state: Rc<ClientState>,
+}
+
+impl fmt::Debug for GattClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GattClient").field("address", &self.state.address).field("connected", &self.is_connected()).finish()
+    }
+}
+
+/// The state that USER is of. The adapter's list holds it whenever the library calls with it.
+unsafe fn client_state(user: *mut c_void) -> Rc<ClientState> {
+    let state = user as *const ClientState;
+    Rc::increment_strong_count(state);
+    Rc::from_raw(state)
+}
+
+fn uuid_from(bytes: &[u8; 16], len: c_uint) -> Uuid {
+    Uuid(bytes[..(len as usize).min(16)].to_vec())
+}
+
+unsafe extern "C" fn on_gatt_connected(_b: *mut ffi::bts, g: *mut ffi::bts_gattc, user: *mut c_void) {
+    let state = client_state(user);
+    let done = state.connected.borrow_mut().take();
+    if g.is_null() {
+        let e = Error::last();
+        state.over(); // the library frees its client after this call
+        state.forget_closures();
+        if let Some(done) = done {
+            done(Err(e));
+        }
+        return;
+    }
+    let mut chrcs: *const ffi::bts_gattc_chrc = std::ptr::null();
+    let n = ffi::bts_gattc_table(g, &mut chrcs) as usize;
+    let table = if n == 0 { &[][..] } else { std::slice::from_raw_parts(chrcs, n) };
+    *state.characteristics.borrow_mut() = table
+        .iter()
+        .map(|c| RemoteCharacteristic {
+            handle: c.handle,
+            properties: c.properties,
+            uuid: uuid_from(&c.uuid, c.uuid_len),
+            service_uuid: uuid_from(&c.service, c.service_len),
+            service_handle: c.service_handle,
+        })
+        .collect();
+    let mut descs: *const ffi::bts_gattc_desc = std::ptr::null();
+    let n = ffi::bts_gattc_descriptors(g, &mut descs) as usize;
+    let table = if n == 0 { &[][..] } else { std::slice::from_raw_parts(descs, n) };
+    *state.descriptors.borrow_mut() =
+        table.iter().map(|d| RemoteDescriptor { handle: d.handle, characteristic: d.characteristic, uuid: uuid_from(&d.uuid, d.uuid_len) }).collect();
+    state.mtu.set(ffi::bts_gattc_mtu(g));
+    state.g.set(g);
+    let client = GattClient { state };
+    match done {
+        Some(done) => done(Ok(client)),
+        None => drop(client), // and with that closed
+    }
+}
+
+unsafe extern "C" fn on_gatt_disconnected(_g: *mut ffi::bts_gattc, user: *mut c_void) {
+    let state = client_state(user);
+    let heard = state.disconnect.borrow_mut().take();
+    state.over(); // the library frees its client after this call
+    state.forget_closures();
+    if let Some(heard) = heard {
+        heard();
+    }
+}
+
+unsafe extern "C" fn on_gatt_notified(_g: *mut ffi::bts_gattc, handle: c_uint, data: *const u8, len: c_uint, user: *mut c_void) {
+    let state = client_state(user);
+    // out of its place while it runs: it may close the client, or give another closure
+    let Some(mut heard) = state.notify.borrow_mut().take() else { return };
+    heard(handle, if len == 0 { &[] } else { std::slice::from_raw_parts(data, len as usize) });
+    if !state.g.get().is_null() {
+        let mut place = state.notify.borrow_mut();
+        if place.is_none() {
+            *place = Some(heard);
+            return;
+        }
+    }
+    drop(heard); // with its place free again
+}
+
+type ReadDone = Box<dyn FnOnce(GattResult<Vec<u8>>)>;
+type GattDone = Box<dyn FnOnce(GattResult<()>)>;
+
+unsafe extern "C" fn on_gatt_read(_g: *mut ffi::bts_gattc, status: c_int, data: *const u8, len: c_uint, user: *mut c_void) {
+    let done: Box<ReadDone> = Box::from_raw(user as *mut ReadDone);
+    done(gatt_status(status).map(|()| if len == 0 { Vec::new() } else { std::slice::from_raw_parts(data, len as usize).to_vec() }));
+}
+
+unsafe extern "C" fn on_gatt_done(_g: *mut ffi::bts_gattc, status: c_int, user: *mut c_void) {
+    let done: Box<GattDone> = Box::from_raw(user as *mut GattDone);
+    done(gatt_status(status));
+}
+
+impl GattClient {
+    /// The device's address, as it was given.
+    pub fn address(&self) -> &str {
+        &self.state.address
+    }
+
+    /// False after `close`, and after the device has gone.
+    pub fn is_connected(&self) -> bool {
+        !self.state.g.get().is_null()
+    }
+
+    /// Every characteristic that the device has, with the service it is in.
+    pub fn characteristics(&self) -> Vec<RemoteCharacteristic> {
+        self.state.characteristics.borrow().clone()
+    }
+
+    /// The descriptors that the device's characteristics have.
+    pub fn descriptors(&self) -> Vec<RemoteDescriptor> {
+        self.state.descriptors.borrow().clone()
+    }
+
+    /// The size of a packet, as the devices agreed. A write without an answer holds 3 bytes less.
+    pub fn mtu(&self) -> u32 {
+        self.state.mtu.get()
+    }
+
+    /// Hear each notification: the characteristic's handle, and its new value.
+    pub fn on_notify(&self, f: impl FnMut(u32, &[u8]) + 'static) {
+        if self.is_connected() {
+            let old = self.state.notify.borrow_mut().replace(Box::new(f));
+            drop(old);
+        }
+    }
+
+    /// Hear that the device has gone. It is not called after `close`.
+    pub fn on_disconnect(&self, f: impl FnOnce() + 'static) {
+        if self.is_connected() {
+            let old = self.state.disconnect.borrow_mut().replace(Box::new(f));
+            drop(old);
+        }
+    }
+
+    fn live(&self) -> Result<*mut ffi::bts_gattc> {
+        let g = self.state.g.get();
+        if g.is_null() {
+            return Err(Error::new(107, &format!("the GATT connection to {} is not there", self.state.address)));
+        }
+        Ok(g)
+    }
+
+    /// Read a characteristic, or a descriptor. The closure is called from `dispatch` with the value, or with why not.
+    pub fn read(&self, handle: u32, done: impl FnOnce(GattResult<Vec<u8>>) + 'static) -> Result<()> {
+        let g = self.live()?;
+        let done: Box<ReadDone> = Box::new(Box::new(done));
+        let user = Box::into_raw(done);
+        if unsafe { ffi::bts_gattc_read(g, handle, Some(on_gatt_read), user as *mut c_void) } < 0 {
+            let e = Error::last();
+            drop(unsafe { Box::from_raw(user) });
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Write a characteristic, or a descriptor. With an answer the device confirms it, and up to
+    /// 512 bytes go. Without one it is sent and not confirmed, and has to fit in a packet.
+    pub fn write(&self, handle: u32, data: &[u8], with_answer: bool, done: impl FnOnce(GattResult<()>) + 'static) -> Result<()> {
+        let g = self.live()?;
+        let done: Box<GattDone> = Box::new(Box::new(done));
+        let user = Box::into_raw(done);
+        let sent = unsafe {
+            ffi::bts_gattc_write(g, handle, data.as_ptr() as *const c_void, data.len() as c_uint, with_answer as c_int, Some(on_gatt_done), user as *mut c_void)
+        };
+        if sent < 0 {
+            let e = Error::last();
+            drop(unsafe { Box::from_raw(user) });
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Ask for a characteristic's notifications, or stop them. They go to the closure of `on_notify`.
+    pub fn subscribe(&self, handle: u32, on: bool, done: impl FnOnce(GattResult<()>) + 'static) -> Result<()> {
+        let g = self.live()?;
+        let done: Box<GattDone> = Box::new(Box::new(done));
+        let user = Box::into_raw(done);
+        if unsafe { ffi::bts_gattc_subscribe(g, handle, on as c_int, Some(on_gatt_done), user as *mut c_void) } < 0 {
+            let e = Error::last();
+            drop(unsafe { Box::from_raw(user) });
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// End the connection from this side. What was asked and not answered yet hears `Disconnected`,
+    /// from the next `dispatch`. Closing twice does nothing.
+    pub fn close(&self) {
+        let g = self.state.g.get();
+        if g.is_null() {
+            return;
+        }
+        unsafe { ffi::bts_gattc_close(g) }; // the library calls nothing of the client's own after this, and frees it later
+        self.state.over();
+        self.state.forget_closures();
+    }
+}
+
+impl Drop for GattClient {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 /// The closures of one item, in a box whose address the library has.
 #[derive(Default)]
 struct Callbacks {
@@ -203,6 +561,7 @@ struct Callbacks {
 /// An adapter that this program has joined.
 pub struct Adapter {
     b: *mut ffi::bts,
+    clients: Rc<Clients>,
     _not_send: PhantomData<Rc<()>>,
 }
 
@@ -335,7 +694,7 @@ impl Adapter {
         if b.is_null() {
             return Err(Error::last());
         }
-        Ok(Adapter { b, _not_send: PhantomData })
+        Ok(Adapter { b, clients: Rc::default(), _not_send: PhantomData })
     }
 
     /// The adapter's address.
@@ -469,7 +828,13 @@ impl Adapter {
         paired: Option<Box<dyn FnMut(&str, bool)>>,
     ) -> Result<Item<'_>> {
         let spec = ffi::bts_spec::new(ffi::BTS_PAIRING, ffi::bts_spec_u {
-            pairing: ffi::bts_pairing { seconds, allow: if allow.is_some() { Some(on_allow) } else { None }, paired: Some(on_paired) },
+            pairing: ffi::bts_pairing {
+                seconds,
+                allow: if allow.is_some() { Some(on_allow) } else { None },
+                paired: Some(on_paired),
+                discoverable: 0,
+                store: None,
+            },
         });
         self.add(spec, Callbacks { allow, paired, ..Default::default() })
     }
@@ -533,6 +898,53 @@ impl Adapter {
         r.unwrap_or_else(|| Err(Error::new(110, &format!("no answer from {address}"))))
     }
 
+    /// Start a connection to a device's GATT server. The closure is called from `dispatch`, when
+    /// the library has read what the device has: with the client, or with why not. The kernel lets
+    /// one program at a time be the GATT client of a device: a second one hears errno `EBUSY` (16).
+    pub fn gatt_connect(&self, t: GattTarget, done: impl FnOnce(Result<GattClient>) + 'static) -> Result<()> {
+        let address = cstring(t.address)?;
+        let state = Rc::new(ClientState {
+            g: Cell::new(std::ptr::null_mut()),
+            address: t.address.to_string(),
+            mtu: Cell::new(23),
+            characteristics: RefCell::default(),
+            descriptors: RefCell::default(),
+            connected: RefCell::new(Some(Box::new(done))),
+            notify: RefCell::new(None),
+            disconnect: RefCell::new(None),
+            clients: Rc::downgrade(&self.clients),
+        });
+        let target = ffi::bts_gatt_target {
+            address: address.as_ptr(),
+            random: t.random as c_int,
+            security: t.encrypted as c_int,
+            pair: t.pair as c_int,
+            connected: Some(on_gatt_connected),
+            disconnected: Some(on_gatt_disconnected),
+            notified: Some(on_gatt_notified),
+            user: Rc::as_ptr(&state) as *mut c_void,
+        };
+        self.clients.borrow_mut().push(state.clone()); // kept until the library has ended it, whatever the program keeps
+        if unsafe { ffi::bts_gatt_connect(self.b, &target) } < 0 {
+            let e = Error::last();
+            state.over();
+            state.forget_closures();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// `gatt_connect`, and run until the client is there or the attempt has failed.
+    pub fn gatt_connect_wait(&self, t: GattTarget, timeout: Duration) -> Result<GattClient> {
+        let address = t.address.to_string();
+        let result = Rc::new(RefCell::new(None));
+        let slot = result.clone();
+        self.gatt_connect(t, move |r| *slot.borrow_mut() = Some(r))?;
+        self.run(Some(timeout), || result.borrow().is_some())?;
+        let r = result.borrow_mut().take();
+        r.unwrap_or_else(|| Err(Error::new(110, &format!("no answer from {address}"))))
+    }
+
     /// Forget the pairing with a device.
     pub fn forget(&self, address: &str) -> Result<()> {
         let address = cstring(address)?;
@@ -545,7 +957,16 @@ impl Adapter {
 
 impl Drop for Adapter {
     fn drop(&mut self) {
+        // The library ends its GATT clients at the leave, without a word. What the program still
+        // has of them is closed from here on, and they are kept until the library has gone.
+        let clients: Vec<Rc<ClientState>> = self.clients.borrow_mut().drain(..).collect();
+        for c in &clients {
+            c.g.set(std::ptr::null_mut());
+        }
         unsafe { ffi::bts_leave(self.b) }
+        for c in &clients {
+            c.forget_closures();
+        }
     }
 }
 
@@ -582,3 +1003,159 @@ impl Drop for Item<'_> {
 
 #[allow(dead_code)]
 fn _c_char_is_used(_: *const c_char) {}
+
+#[cfg(test)]
+mod tests {
+    //! The GATT client's side of the library's calls, with no library behind it: the functions
+    //! that the library calls are called from here, as it would.
+    use super::*;
+
+    fn state(clients: &Rc<Clients>, done: impl FnOnce(Result<GattClient>) + 'static) -> Rc<ClientState> {
+        let state = Rc::new(ClientState {
+            g: Cell::new(std::ptr::null_mut()),
+            address: "AA:BB:CC:DD:EE:FF".to_string(),
+            mtu: Cell::new(23),
+            characteristics: RefCell::default(),
+            descriptors: RefCell::default(),
+            connected: RefCell::new(Some(Box::new(done))),
+            notify: RefCell::new(None),
+            disconnect: RefCell::new(None),
+            clients: Rc::downgrade(clients),
+        });
+        clients.borrow_mut().push(state.clone());
+        state
+    }
+
+    fn user(state: &Rc<ClientState>) -> *mut c_void {
+        Rc::as_ptr(state) as *mut c_void
+    }
+
+    /// A client as it is after the connection: the library's own is an address that nothing here follows.
+    fn connected(clients: &Rc<Clients>) -> (GattClient, Weak<ClientState>) {
+        let state = state(clients, |_| ());
+        state.g.set(std::ptr::NonNull::<ffi::bts_gattc>::dangling().as_ptr());
+        let weak = Rc::downgrade(&state);
+        (GattClient { state }, weak)
+    }
+
+    /// The same as `close`, without the call to the library, which has no client here.
+    fn end(client: &GattClient) {
+        client.state.over();
+        client.state.forget_closures();
+    }
+
+    #[test]
+    fn a_connection_that_fails_is_heard_and_leaves_nothing() {
+        let clients: Rc<Clients> = Rc::default();
+        let heard = Rc::new(RefCell::new(None));
+        let slot = heard.clone();
+        let state = state(&clients, move |r| *slot.borrow_mut() = Some(r.map(|_| ())));
+        let (weak, at) = (Rc::downgrade(&state), user(&state));
+        drop(state);
+        unsafe { on_gatt_connected(std::ptr::null_mut(), std::ptr::null_mut(), at) };
+        assert!(matches!(*heard.borrow(), Some(Err(_))));
+        assert!(clients.borrow().is_empty());
+        assert!(weak.upgrade().is_none(), "the state is freed");
+        assert_eq!(Rc::strong_count(&heard), 1, "the closure is freed");
+    }
+
+    #[test]
+    fn notifications_and_the_end() {
+        let clients: Rc<Clients> = Rc::default();
+        let (client, weak) = connected(&clients);
+        let at = user(&client.state);
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let (g1, g2) = (got.clone(), got.clone());
+        client.on_notify(move |h, d| g1.borrow_mut().push((h, d.to_vec())));
+        client.on_disconnect(move || g2.borrow_mut().push((0, b"gone".to_vec())));
+        unsafe {
+            on_gatt_notified(std::ptr::null_mut(), 7, b"ab".as_ptr(), 2, at);
+            on_gatt_notified(std::ptr::null_mut(), 9, std::ptr::null(), 0, at);
+            on_gatt_disconnected(std::ptr::null_mut(), at);
+        }
+        assert_eq!(*got.borrow(), vec![(7, b"ab".to_vec()), (9, vec![]), (0, b"gone".to_vec())]);
+        assert_eq!(Rc::strong_count(&got), 1, "the closures are freed");
+        assert!(clients.borrow().is_empty());
+        assert!(!client.is_connected());
+        for e in [client.read(1, |_| ()).unwrap_err(), client.write(1, b"x", true, |_| ()).unwrap_err(), client.subscribe(1, true, |_| ()).unwrap_err()] {
+            assert_eq!(e.errno, 107);
+            assert!(e.why.contains("AA:BB:CC:DD:EE:FF"));
+        }
+        client.close(); // nothing to close: the library is not called
+        drop(client);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_closure_may_end_its_own_client() {
+        let clients: Rc<Clients> = Rc::default();
+        let (client, weak) = connected(&clients);
+        let at = user(&client.state);
+        let client = Rc::new(client);
+        let (mine, n) = (client.clone(), Rc::new(Cell::new(0)));
+        let count = n.clone();
+        client.on_notify(move |_, _| {
+            count.set(count.get() + 1);
+            end(&mine);
+        });
+        drop(client); // the closure has the only one now
+        // the adapter's list still has the state, as it has while the library can call
+        unsafe { on_gatt_notified(std::ptr::null_mut(), 7, b"ab".as_ptr(), 2, at) };
+        assert_eq!(n.get(), 1);
+        assert_eq!(Rc::strong_count(&n), 1, "the closure is freed, and its client with it");
+        assert!(clients.borrow().is_empty());
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_closure_may_give_another() {
+        let clients: Rc<Clients> = Rc::default();
+        let (client, _) = connected(&clients);
+        let at = user(&client.state);
+        let client = Rc::new(client);
+        let (mine, got) = (client.clone(), Rc::new(RefCell::new(Vec::new())));
+        let (g1, g2) = (got.clone(), got.clone());
+        client.on_notify(move |h, _| {
+            g1.borrow_mut().push(h);
+            let g = g2.clone();
+            mine.on_notify(move |h, _| g.borrow_mut().push(h + 100));
+        });
+        unsafe {
+            on_gatt_notified(std::ptr::null_mut(), 1, b"a".as_ptr(), 1, at);
+            on_gatt_notified(std::ptr::null_mut(), 2, b"a".as_ptr(), 1, at);
+        }
+        assert_eq!(*got.borrow(), vec![1, 102]);
+        end(&client);
+        assert_eq!(Rc::strong_count(&got), 1);
+    }
+
+    #[test]
+    fn answers() {
+        let got = Rc::new(RefCell::new(Vec::new()));
+        for (status, data) in [(0, &b"value"[..]), (5, &b""[..]), (-1, &b""[..])] {
+            let g = got.clone();
+            let done: Box<ReadDone> = Box::new(Box::new(move |r| g.borrow_mut().push(r)));
+            unsafe { on_gatt_read(std::ptr::null_mut(), status, data.as_ptr(), data.len() as c_uint, Box::into_raw(done) as *mut c_void) };
+        }
+        assert_eq!(*got.borrow(), vec![Ok(b"value".to_vec()), Err(GattError::Device(5)), Err(GattError::Disconnected)]);
+        assert_eq!(Rc::strong_count(&got), 1);
+        let got = Rc::new(RefCell::new(Vec::new()));
+        for status in [0, 3, -1] {
+            let g = got.clone();
+            let done: Box<GattDone> = Box::new(Box::new(move |r| g.borrow_mut().push(r)));
+            unsafe { on_gatt_done(std::ptr::null_mut(), status, Box::into_raw(done) as *mut c_void) };
+        }
+        assert_eq!(*got.borrow(), vec![Ok(()), Err(GattError::Device(3)), Err(GattError::Disconnected)]);
+    }
+
+    #[test]
+    fn uuids_are_written_as_they_are_read() {
+        for s in ["ff10", "6e400001-b5a3-f393-e0a9-e50e24dcca9e"] {
+            assert_eq!(Uuid::parse(s).unwrap().to_string(), s);
+        }
+        let mut bytes = [0u8; 16];
+        bytes[..2].copy_from_slice(&[0x2a, 0x00]);
+        assert_eq!(uuid_from(&bytes, 2), Uuid::from_u16(0x2a00));
+        assert_eq!(uuid_from(&bytes, 99).as_bytes().len(), 16);
+    }
+}

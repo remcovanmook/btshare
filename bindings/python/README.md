@@ -43,6 +43,7 @@ with btshare.join("myprogram", adapter="hci0") as bt:
 | `gatt_service(uuid, [Characteristic(...), ...])` | Offers a GATT service. |
 | `pairing_window(seconds=, allow=, paired=)` | Lets other devices pair with this machine. |
 | `connect(address, done, transport=, number=, encrypted=, pair=)` | Opens a channel. Calls `done(sock, error)`. |
+| `gatt_connect(address, done, encrypted=, pair=)` | Connects to a device's GATT server. Calls `done(client, error)`. |
 | `forget(address)` | Removes a pairing. |
 
 The first five return an item. `item.remove()` takes it away, `item.state` is `"pending"`, `"up"` or `"down"`, and an item can be used in a `with` statement.
@@ -84,6 +85,40 @@ service.notify(1, b"a new value")   # to the devices that subscribed to the seco
 ```
 
 A `read` or `write` function that raises refuses the request.
+
+## A GATT client
+
+```python
+client = await bt.gatt_connect_async("AA:BB:CC:DD:EE:FF")
+for c in client.characteristics:
+    print(hex(c.handle), c.uuid, c.properties)
+value = await client.read_async(handle)
+await client.write_async(handle, b"new")
+client.on_notify = lambda handle, data: print(handle, data)
+await client.subscribe_async(handle)
+client.close()
+```
+
+Without asyncio, `gatt_connect`, `read`, `write` and `subscribe` take a function that hears how it went.
+
+## bleak
+
+`btshare.bleak` is a backend for [bleak](https://github.com/hbldh/bleak). A program written for bleak names it and then runs without bluetoothd and without D-Bus:
+
+```python
+from bleak import BleakScanner, BleakClient
+from btshare.bleak import BleakScannerBtshare, BleakClientBtshare
+
+devices = await BleakScanner.discover(backend=BleakScannerBtshare)
+async with BleakClient(address, backend=BleakClientBtshare) as client:
+    name = await client.read_gatt_char("00002a00-0000-1000-8000-00805f9b34fb")
+```
+
+The backend joins one adapter for the whole program, the first time it is needed. `btshare.bleak.configure(adapter="hci1")` chooses another one before that. `BleakClient(address, backend=BleakClientBtshare, pair=True)` pairs before it connects.
+
+It works with bleak 0.22 and with bleak 1.0 and later.
+
+Note that installing bleak from a distribution's packages can install and start bluetoothd with it, because the package depends on BlueZ. `pip install bleak` does not.
 
 ## Errors
 
