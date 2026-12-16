@@ -238,3 +238,20 @@ The LE connection interval, read from the kernel's debug files:
 Two programs that joined at the same moment: one was refused as if bluetoothd had the adapter, because each saw the other's test of the SDP server's PSM. The test is now repeated before it is believed.
 
 Tested without an adapter only (`make check`): forgetting a device whose keys are in bluetoothd's directory, and a store that keeps the other kind of link's keys. Not tested: a key list too long for one command, and the new helper actions for a program that is not root.
+
+## A Mac and GATT over classic Bluetooth
+
+A Mac can run GATT over a classic link, on PSM 31, and btshare serves GATT over LE only. What a Mac does about that was watched from the box's side, with the macOS client of bt-console.
+
+A Mac that had never seen the adapter, against an RFCOMM listener, a GATT service and a discoverable pairing window:
+
+- it paired over classic Bluetooth on its first RFCOMM attempt, dropped the link, and connected on its second; it asked for the SDP server and for RFCOMM, and never for PSM 31
+- with that RFCOMM session held open, it reached the GATT service over a new LE link, and again asked for nothing on PSM 31
+
+A Mac that had paired with a machine while bluetoothd served it, against that machine served by btshare for a minute with bluetoothd's keys:
+
+- after the link was encrypted the Mac asked for PSM 23 and PSM 31, was refused both, and asked for nothing more: no RFCOMM. The idle link was dropped four seconds later, the Mac tried once more, and gave up after 30 seconds
+
+So the request for PSM 31 follows from what the Mac remembers of a machine it paired with under bluetoothd, and a machine that moves from bluetoothd to btshare loses such a Mac until the Mac forgets it and pairs again, or until the holder answers on PSM 31. The second is not built.
+
+In that last test two programs were started at the same moment on an adapter that was off, and one failed to switch it on. That is open.

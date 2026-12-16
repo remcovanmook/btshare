@@ -719,7 +719,7 @@ static int cmd_listen(const char *name, const char *adapter, const char *transpo
 			if (!conns[i].revents)
 				continue;
 			n = read(conns[i].fd, buf, sizeof(buf));
-			if (n > 0 && write(conns[i].fd, buf, (size_t)n) == n)
+			if ((n < 0 && (errno == EAGAIN || errno == EINTR)) || (n > 0 && write(conns[i].fd, buf, (size_t)n) == n))
 				continue;
 			printf("a connection has closed\n");
 			fflush(stdout);
