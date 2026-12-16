@@ -214,6 +214,7 @@ struct bts_attempt {
 	void (*done)(struct bts *b, int fd, void *user);
 	void *user;
 	int tries, pair, pairing;	/* pairing: the pairing is under way, no socket yet */
+	int err;		/* why the pairing failed */
 	long started, linked;	/* linked: since when a link to the device is known to be up; 0: not known */
 };
 
@@ -288,6 +289,7 @@ static void paired(struct bts *b, void *ctx, int status)
 	if (status)
 		bts_fail(status == 0x05 || status == 0x0b ? EACCES : status < 0 ? ETIMEDOUT : EIO,
 			 status < 0 ? "%s did not answer the pairing" : "%s did not let us pair (is it in pairing mode?)", at->address);
+	at->err = errno;
 	at->pair = -1;	/* over, with the reason in bts_why(): bts_connect_work() reports it */
 }
 
@@ -436,6 +438,8 @@ again:
 		attempt_close(b, at);
 		if (fd < 0 && !said)
 			explain(at->address, e);
+		else if (fd < 0)
+			errno = at->err;	/* bts_why() still has the words */
 		at->done(b, fd, at->user);	/* it may connect again, or leave */
 		free(at);
 		goto again;
