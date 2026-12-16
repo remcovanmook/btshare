@@ -67,6 +67,7 @@ static int bind_here(struct bts *b, int fd, enum bts_transport transport, unsign
 	return bind(fd, (struct sockaddr *)&a, sizeof(a));
 }
 
+#ifndef BTS_NO_LISTEN
 /* ---- listeners ---- */
 
 struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
@@ -193,11 +194,14 @@ again:
 	}
 }
 
+#endif
+
 /* ---- connections ---- */
 
 #define ANSWER_MS	3000	/* a link is up and the channel's request has had no answer: ask again */
 #define TRIES		3
 #define GIVE_UP_MS	30000
+#define SETTLE_MS	200	/* between the link's coming up and the first request on it */
 
 struct bts_attempt {
 	struct bts_attempt *next;
@@ -211,6 +215,9 @@ struct bts_attempt {
 	void (*done)(struct bts *b, int fd, void *user);
 	void *user;
 	int tries, pair, pairing;	/* pairing: the pairing is under way, no socket yet */
+	int err;		/* why the pairing failed */
+	int link_fd;		/* the socket that brings the link up first (see proceed()); -1: none */
+	long link_up;		/* when it did; 0: not yet */
 	long started, linked;	/* linked: since when a link to the device is known to be up; 0: not known */
 };
 
@@ -272,19 +279,75 @@ static int linked_now(struct bts *b, const uint8_t peer[6])
 	return 0;
 }
 
+/*
+ * A device can lose the first packet that comes right as a link comes up (Linux with a USB
+ * adapter does: its kernel gets the packet before it knows of the link). A request for a channel
+ * is such a packet, and so is the first of a pairing. So over LE the link is brought up first,
+ * with a socket on the GATT channel, which is opened without any packet; the request follows a
+ * moment later, on a link that both sides know. The socket is closed when the attempt is over.
+ * When another program has the GATT channel to the device, the link is up already.
+ */
+static void link_first(struct bts *b, struct bts_attempt *at)
+{
+	struct sockaddr_l2 a = { .l2_family = AF_BLUETOOTH, .l2_cid = htole16(CID_ATT),
+				 .l2_bdaddr_type = at->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC };
+	struct epoll_event ev = { .events = EPOLLOUT };
+	int fd = channel_socket(BTS_GATT, BTS_SEC_NONE);
+
+	at->link_fd = -1;
+	if (fd < 0)
+		return;
+	memcpy(a.l2_bdaddr, at->peer, 6);
+	if (bind_here(b, fd, BTS_GATT, 0, CID_ATT) < 0 || (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0 && errno != EINPROGRESS) ||
+	    epoll_ctl(b->ep, EPOLL_CTL_ADD, fd, &ev) < 0) {
+		close(fd);	/* busy: another program has it, and the link with it */
+		return;
+	}
+	at->link_fd = fd;
+}
+
+static void link_close(struct bts *b, struct bts_attempt *at)
+{
+	if (at->link_fd < 0)
+		return;
+	epoll_ctl(b->ep, EPOLL_CTL_DEL, at->link_fd, NULL);
+	close(at->link_fd);
+	at->link_fd = -1;
+}
+
+static void paired(struct bts *b, void *ctx, int status);
+
+/* The link is there, or needs no bringing up: the pairing if one was asked for, else the channel. 0, or -1 with bts_why(). */
+static int proceed(struct bts *b, struct bts_attempt *at)
+{
+	at->started = bts_now_ms();
+	if (at->pair > 0) {	/* the kernel says at once when the devices are paired already */
+		int type = at->transport == BTS_RFCOMM ? BDADDR_BREDR : at->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC;
+
+		if (bts_pair_start(b, at->peer, type, paired, at) < 0)
+			return -1;
+		at->pairing = 1;
+		return 0;
+	}
+	at->linked = at->link_up || linked_now(b, at->peer) ? at->started : 0;
+	return attempt_start(b, at);
+}
+
 /* The pairing before a connection has ended: now the connection, or the failure. */
 static void paired(struct bts *b, void *ctx, int status)
 {
 	struct bts_attempt *at = ctx;
 
 	at->pairing = 0;
+	at->pair = 0;	/* done: now the channel */
 	at->started = bts_now_ms();
-	at->linked = at->started;	/* the pairing made the link */
+	at->linked = at->started;	/* the pairing made the link, or found it */
 	if (status == 0 && attempt_start(b, at) == 0)
 		return;
 	if (status)
-		bts_fail(status == 0x05 || status == 0x0b ? EACCES : status < 0 ? ETIMEDOUT : EIO,
+		bts_fail(status < 0 ? EHOSTUNREACH : EACCES,
 			 status < 0 ? "%s did not answer the pairing" : "%s did not let us pair (is it in pairing mode?)", at->address);
+	at->err = errno;
 	at->pair = -1;	/* over, with the reason in bts_why(): bts_connect_work() reports it */
 }
 
@@ -326,15 +389,10 @@ int bts_connect(struct bts *b, const struct bts_target *t)
 		free(at);
 		return -1;
 	}
-	if (at->pair) {		/* first the pairing; the kernel says at once when the devices are paired already */
-		int type = at->transport == BTS_RFCOMM ? BDADDR_BREDR : at->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC;
-
-		if (bts_pair_start(b, at->peer, type, paired, at) < 0) {
-			free(at);
-			return -1;
-		}
-		at->pairing = 1;
-	} else if ((at->linked = linked_now(b, at->peer) ? at->started : 0, attempt_start(b, at)) < 0) {
+	at->link_fd = -1;
+	if (at->transport == BTS_L2CAP && !linked_now(b, at->peer))
+		link_first(b, at);
+	if (at->link_fd < 0 && proceed(b, at) < 0) {
 		free(at);
 		return -1;
 	}
@@ -362,6 +420,12 @@ long bts_connect_due(struct bts *b)
 	for (at = b->attempts; at; at = at->next) {
 		if (at->pairing)
 			continue;
+		if (at->link_fd >= 0 && at->fd < 0 && at->pair >= 0) {
+			due = at->link_up ? at->link_up + SETTLE_MS : at->started + GIVE_UP_MS;
+			if (!first || due < first)
+				first = due;
+			continue;
+		}
 		due = at->pair < 0 ? bts_now_ms() : at->linked && at->tries + 1 < TRIES ? at->linked + ANSWER_MS : at->started + GIVE_UP_MS;
 		if (!first || due < first)
 			first = due;
@@ -403,6 +467,32 @@ again:
 
 		if (at->pairing)
 			continue;
+		if (at->link_fd >= 0 && at->fd < 0 && at->pair >= 0) {	/* the link is being brought up */
+			struct pollfd lp = { .fd = at->link_fd, .events = POLLOUT };
+
+			if (!at->link_up && poll(&lp, 1, 0) > 0) {
+				e = 0;
+				getsockopt(at->link_fd, SOL_SOCKET, SO_ERROR, &e, &len);
+				if (e) {	/* no link: the device is not there */
+					over = 1;
+					goto report;
+				}
+				at->link_up = now;
+				epoll_ctl(b->ep, EPOLL_CTL_DEL, at->link_fd, NULL);	/* it has said what it had to say */
+			}
+			if (at->link_up && now - at->link_up >= SETTLE_MS) {
+				if (proceed(b, at) < 0) {
+					at->err = errno;
+					over = said = 1;
+					goto report;
+				}
+			} else if (now - at->started >= GIVE_UP_MS) {
+				e = ETIMEDOUT;
+				over = 1;
+				goto report;
+			}
+			continue;
+		}
 		if (at->pair < 0) {	/* the pairing failed, and said why */
 			over = said = 1;
 		} else if (poll(&p, 1, 0) > 0) {
@@ -427,12 +517,16 @@ again:
 				over = 1;
 			}
 		}
+report:
 		if (!over)
 			continue;
 		*link = at->next;
 		attempt_close(b, at);
+		link_close(b, at);
 		if (fd < 0 && !said)
 			explain(at->address, e);
+		else if (fd < 0)
+			errno = at->err;	/* bts_why() still has the words */
 		at->done(b, fd, at->user);	/* it may connect again, or leave */
 		free(at);
 		goto again;
@@ -448,6 +542,7 @@ void bts_connect_drop(struct bts *b)
 		b->attempts = at->next;
 		if (at->pairing)
 			bts_pair_cancel(b, at);
+		link_close(b, at);
 		attempt_close(b, at);
 		free(at);
 	}

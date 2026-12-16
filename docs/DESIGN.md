@@ -50,6 +50,8 @@ The intention is that a program gets all of this from a library, and does not im
 
 A device can lose the first request on a new link. It happened to channel requests, to pairings and to GATT requests, in both directions between the two adapters of the test machine. The box in the tests (Linux 6.1, a USB adapter) did so nearly every time for a channel without encryption: its kernel logged "ACL packet for unknown connection handle" and never answered. The link is up then, and the program that asked waits until the kernel gives up, which takes far longer than anyone would wait. A second request on the same link is answered at once. A request for an encrypted channel was not lost, because the link is encrypted first and that takes long enough.
 
+What is lost is the packet that arrives as the link comes up: the receiving kernel gets it before it knows of the link. When the link was brought up first and the request sent a fifth of a second later, nothing was lost: a pairing straight after a scan, which had failed three times in a row before, worked at once.
+
 ### Not shared at all
 
 A program that opens the adapter on an HCI user channel has it to itself. The kernel's Bluetooth support cannot use the adapter until that program lets go.
@@ -74,7 +76,8 @@ A program that follows these rules can run next to any other program that follow
 10. **Keep your advertisement up yourself.** Add it again when a device has connected through it, when another program removed it, when the adapter refused it and when the adapter was switched on again. The kernel's answer to adding one says only that it noted the slot; whether the adapter took it shows in the traffic between the kernel and the adapter.
 11. **Claim your scan filters and remove only your own.** Remove them before exiting.
 12. **Close your channels; never disconnect the device.** The kernel ends the link when nobody uses it.
-13. **When a link is up and a channel's request has no answer after a few seconds, close the channel and ask again.** The request was lost on the way.
+13. **Bring a link up before asking for something on it.** Open the GATT channel to the device, which takes no packet, and make the request a moment later. A request that goes out as the link comes up can be lost.
+14. **When a link is up and a request still has no answer after a few seconds, ask again.**
 
 ## Who may use Bluetooth
 
@@ -207,7 +210,7 @@ int  bts_dispatch(struct bts *b);
 
 ### Join and leave
 
-`bts_join` makes the program a participant on one adapter, under a name that is unique on the machine. It does the following:
+`bts_join` makes the program a participant on one adapter, under a name that is unique on the machine. It refuses, before it changes anything, when bluetoothd or another program that does not share looks after the adapter. Otherwise it does the following:
 
 1. It opens the management socket and creates the directory in `/run` if needed.
 2. It claims its name in `member/`.
@@ -244,11 +247,11 @@ Whether the program is the holder of a role is not visible to it. Its read and w
 
 `bts_connect` starts opening a channel to another device. The target names the device, the kind of channel (an L2CAP PSM, an RFCOMM channel or the GATT channel), the security wanted, and a function for the result. The library loads the keys first. The result comes later, when the program runs its event loop: the channel's socket, or a failure with its reason.
 
-The result comes through a function, and not as a socket that is still connecting, so that the library can ask again when a request was lost (rule 13). The program does not see that.
+The result comes through a function, and not as a socket that is still connecting, so that the library can bring the link up first and ask again when a request was lost (rules 13 and 14). The program does not see that.
 
 The socket is an ordinary kernel socket. The program reads, writes and polls it itself, and the library is not in the path of the data.
 
-A target can ask for a pairing first. The library then takes the pairing claim, pairs with the device ("just works": nobody confirms a number), stores the keys and opens the channel. If the devices are paired already, the kernel says so at once. A pairing that has not ended after five seconds is cancelled and made again, up to three times, for the same reason as rule 13.
+A target can ask for a pairing first. The library then takes the pairing claim, pairs with the device ("just works": nobody confirms a number), stores the keys and opens the channel. If the devices are paired already, the kernel says so at once. A pairing that has not ended after five seconds is cancelled and made again, up to three times (rule 14).
 
 `bts_disconnect` closes the socket. The kernel ends the link when no program has a channel on it any more. There is no call that ends a link.
 
@@ -264,6 +267,10 @@ The library starts no threads and never blocks. `bts_fd` gives one file descript
 - **Changing settings** such as the adapter's name. These are one per adapter, and the rules say to leave them alone.
 - **Pairings that a person confirms.** Every pairing is "just works".
 
+### Leaving kinds out
+
+A small program can build the library without the kinds of item it does not use (`BTS_NO_ADVERT`, `BTS_NO_SCAN`, `BTS_NO_LISTEN`, `BTS_NO_PAIRING`, `BTS_NO_GATT`). btclient does: it joins, scans, pairs and connects, and takes about 20 KB of the library.
+
 ## What this does not solve
 
 - **A holder that crashes takes the live GATT sessions with it.** The ATT channel of a link belongs to the holder's process. A handover (above) avoids the loss; a crash cannot. In the tests a crash had one of two results:
@@ -275,21 +282,16 @@ The library starts no threads and never blocks. `bts_fd` gives one file descript
 
 ## Where btconsole and btclient stand
 
-Neither follows the rules yet. Both assume they are the only program on the adapter.
+**btclient** uses this library, where no bluetoothd and no `btconsole serve` has the adapter: it joins, and scans and pairs through the library. It opens the console's channel with its own sockets, which the rules allow.
 
-btclient:
-
-- It refuses to scan and pair when an SDP server is running, on the assumption that the other program does not share. Under these rules it could do both.
-- It switches bondable off and sets the pairing capability when it starts (rule 3).
-- When a pairing attempt hangs, it disconnects the device before the next attempt (rule 12).
-- It keeps its keys in its own directory and takes no lock (rules 4 and 6).
-
-`btconsole serve` with its own backend:
+**`btconsole serve`** with its own backend does not follow the rules yet. It assumes that it is the only program on the adapter:
 
 - It removes all advertisements when it starts and always uses slot 1 (rule 9).
 - It switches bondable, connectable and discoverable off when it starts (rule 3).
 - It loads the keys from `/var/lib/bluetooth` without a lock (rule 6).
 - It answers every confirmation request on the adapter, and refuses when its pairing mode is closed (rule 7). A pairing that another program starts on the same adapter would be refused by it.
+
+The library treats an adapter that `btconsole serve` has as it treats bluetoothd's: a join is refused.
 
 ## Open points
 
@@ -298,7 +300,6 @@ Not built:
 - **The other messages on the peer socket**: telling the other programs that keys changed, asking before a change that affects everyone, and status. Programs load the keys before each connection, so the first is not needed for that.
 - **The GATT database hash and "robust caching".** A device that remembers handles across connections is told of a change only while it is connected.
 - **GATT indications**, and long writes in parts.
-- **A check for bluetoothd.** bluetoothd follows none of these rules. A machine either runs bluetoothd or uses this model, and nothing stops a join next to it.
 - **A GATT client**, and scanning for classic Bluetooth devices.
 
 Not tested:
@@ -313,6 +314,7 @@ To decide:
 
 - **The shared key directory.** The library uses `/var/lib/btshare` and also reads `/var/lib/bluetooth`. The second is the obvious place for everything, but some systems start bluetoothd when they find a pairing there (the ESP32-S31 Linux image does).
 - **The times.** Three seconds before a channel is asked for again, five before a pairing is. Real answers come much sooner.
+- **A bluetoothd without an SDP server.** A join is refused when a program that does not share has the adapter, and that is told by its SDP server on PSM 1. A bluetoothd set to LE only may run none.
 - **The helper as a setuid program.** It takes a number from its caller, and for two of its actions a device's address or the keys of a pairing; no file names. It has had no review by anyone else.
 
 ## How the kernel's behaviour was tested

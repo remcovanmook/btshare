@@ -8,6 +8,7 @@
  */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <endian.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,58 @@ int bts_set_on(struct bts *b, unsigned op, const char *what)
 	else if (st)
 		bts_fail(EIO, "the adapter does not switch %s on%s", what, op == OP_SET_POWERED ? " (rfkill?)" : "");
 	return st ? -1 : 0;
+}
+
+/*
+ * Is the adapter looked after by a program that does not share it: bluetoothd, or btconsole
+ * serve? Both run an SDP server, so PSM 1 is taken, at the adapter's address or at any
+ * (bluetoothd's). A program of ours that serves SDP has a record in sdp/ to show for it.
+ * 1, 0, or -1: not for this program to find out (the PSM is root's).
+ */
+int bts_foreign(struct bts *b)
+{
+	char dir[PATH_LEN], path[PATH_LEN + 300];
+	struct dirent *e;
+	int i, taken = 0, ours = 0;
+	DIR *d;
+
+	for (i = 0; i < 2 && !taken; i++) {
+		struct sockaddr_l2 a = { .l2_family = AF_BLUETOOTH };
+		int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET | SOCK_CLOEXEC, BTPROTO_L2CAP), r, err;
+
+		if (fd < 0)
+			return 0;	/* no L2CAP sockets at all: nobody has one */
+		a.l2_psm = htole16(1);
+		if (i)
+			memcpy(a.l2_bdaddr, b->addr, 6);
+		r = bind(fd, (struct sockaddr *)&a, sizeof(a));
+		err = errno;
+		close(fd);
+		if (r < 0 && err == EADDRINUSE)
+			taken = 1;
+		else if (r < 0 && err != EADDRNOTAVAIL)
+			return -1;
+	}
+	if (!taken)
+		return 0;
+	snprintf(dir, sizeof(dir), "%s/sdp", b->run);
+	d = opendir(dir);
+	while (d && !ours && (e = readdir(d)))
+		if (e->d_name[0] != '.') {
+			snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+			ours = bts_claim_alive(path);
+		}
+	if (d)
+		closedir(d);
+	return !ours;
+}
+
+static int refuse_foreign(struct bts *b)
+{
+	if (bts_foreign(b) != 1)
+		return 0;
+	bts_fail(EADDRINUSE, "bluetoothd, or another program that does not share it, looks after adapter hci%d", b->index);
+	return -1;
 }
 
 /* Every stored key into the kernel: at the join, and before each connection (another program may have replaced the list). */
@@ -314,6 +367,10 @@ struct bts *bts_join(const struct bts_config *c)
 		b->mgmt = fd;
 		b->helped = 1;
 	}
+	/* before anything is made or changed: is the adapter another program's that does not share? */
+	snprintf(b->run, sizeof(b->run), "%s/%s", c->run_dir ? c->run_dir : RUN_DIR, b->addr_s);
+	if (!b->helped && refuse_foreign(b) < 0)
+		goto fail;
 	if (bts_dirs(b, c->run_dir ? c->run_dir : RUN_DIR, -1) < 0)
 		goto fail;
 
