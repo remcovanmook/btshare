@@ -6,14 +6,15 @@ The kernel already lets programs share most of an adapter. What is missing is a 
 
 ## State
 
-The library is young and has been tested on one kernel and one adapter. It can:
+The library is young. It has been tested on one kernel and one adapter, with two more adapters on a second machine as the other end. It can:
 
 - **Join** an adapter: switch it on, load the stored pairing keys into the kernel, and clean up after programs that exited without leaving.
 - **Advertise.** Each program gets a slot of its own, and the library keeps the advertisement on air.
 - **Scan**, by listening all the time or by asking devices actively. Any number of programs can scan at once.
 - **Listen** on an L2CAP PSM or an RFCOMM channel, and **connect** to another device. The library brings the link up before it asks for a channel, because a request sent as the link comes up can be lost.
-- **Pair**: open a window in which other devices can pair with the machine, or pair with a device before connecting to it. The keys are stored in one place for all programs.
+- **Pair**: open a window in which other devices can pair with the machine, or pair with a device before connecting to it. The keys are stored in one place for all programs. A program can ask what keys a device has, can be asked before a new key is stored, and can forget a device.
 - **Offer RFCOMM services** that other devices can find (SDP), and **GATT services**. One of the programs answers for all of them, and another takes over when it goes.
+- **End a link nobody uses.** Each use of a device is recorded, also for a socket of the program's own, and the link is ended with the last one.
 - **Be a GATT client**: connect to another device's GATT server, read what it has, and read, write and subscribe.
 - **Work without root**, for the members of one group, through a small helper.
 

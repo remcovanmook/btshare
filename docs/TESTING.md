@@ -186,3 +186,55 @@ Not tested: scanning from either layer.
 One adapter could not be used for this. Pairing from a CSR USB dongle on the other machine got no answer to the pairing request, three times on one link, and the same with btshare's own pairing window in place of a layer. From that machine's built-in adapter it worked at once. The cause is open.
 
 That attempt found a fault in the library, which is corrected: a GATT client that pairs now brings the link up before the pairing, as a channel does. Before, the pairing request was the first packet on a new link, and trying again ended the link. The GATT client's test with a pairing, against the box, passed again after the change.
+
+## Keys, pairing, links and the interval
+
+The functions that a program needs to replace a daemon of its own. The tool has a command for each. The programs ran on the spare adapter, and the device was the other machine's built-in adapter with btshare's GATT client, or a plain GATT client where no pairing was wanted.
+
+What keys a device has:
+
+- before a pairing: no key for classic Bluetooth, none for LE
+- after a pairing over LE: a key for LE and one for classic Bluetooth, which the kernel derives from it; both of 16 bytes, with Secure Connections, not authenticated
+- after the device was forgotten: none again
+
+Asking before a key is stored:
+
+- a first pairing: the program was asked, told that the pairing made keys for classic and LE and that the device had none, and said yes; the key was stored
+- a second pairing of the same device, with a window that gives a device one key only: the program was told the device had both keys and said no. The key was not stored, the stored keys stayed as they were, and the device's link was ended
+- with a window that takes every pairing: the second pairing was stored, and reported a second time
+
+A discoverable window, and the settings after the adapter comes back:
+
+- with a discoverable window and an RFCOMM listener, the adapter was connectable, discoverable and bondable
+- the adapter was taken away and given back (USB unbind and bind): the three were on again
+- after both programs left, discoverable was off
+
+Service Changed kept with the bond:
+
+- a paired device subscribed to Service Changed: a record with the table's sum was written beside its keys
+- while the device was away, another program added a service. When the device came back, it got the indication right after its link was encrypted, and the record had the new sum
+- it came back once more with nothing changed: no indication
+
+A notification to one device:
+
+- with the subscription the program was told that a notification to the device holds 244 bytes, also when the program was not the holder
+- two programs each sent a count to the device by its address, one of them through the other as holder; the device got both
+
+Not tested: two devices subscribed at once, where one must not get the other's.
+
+Ending a link nobody uses:
+
+- a device was connected and had subscribed to nothing. A program recorded a use of it and took it back after six seconds: the link ended
+- the same while the device had subscribed to a service of another program: the link stayed, and the notifications went on
+- forgetting a device with its links: the link ended at once, and its keys were gone
+
+The LE connection interval, read from the kernel's debug files:
+
+- one program wanted 30 to 60 ms: the adapter had that
+- a second wanted 15 ms: the adapter had 15 ms
+- the second left: 30 to 60 ms again; the first left: the kernel's own, 30 to 50 ms
+- a program that wanted 15 ms was killed: the adapter kept 15 ms until the next program joined, which put back the kernel's own
+
+Two programs that joined at the same moment: one was refused as if bluetoothd had the adapter, because each saw the other's test of the SDP server's PSM. The test is now repeated before it is believed.
+
+Tested without an adapter only (`make check`): forgetting a device whose keys are in bluetoothd's directory, and a store that keeps the other kind of link's keys. Not tested: a key list too long for one command, and the new helper actions for a program that is not root.

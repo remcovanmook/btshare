@@ -235,7 +235,8 @@ struct bts_new_key {
  * window is open. It is put back as it was afterwards.
  *
  * STORE, if given, is asked before the key of a pairing is stored, and answers 1 or 0. On 0 the
- * key is not stored, and the kernel gets back the keys that the device had. The kernel does not
+ * key is not stored, the device's link is ended, and the kernel gets back the keys that the
+ * device had. The kernel does not
  * ask before every pairing (a classic "just works" one goes by ALLOW unseen), so this is where a
  * program can refuse a new key for a device that had one already.
  *

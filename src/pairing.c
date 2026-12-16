@@ -280,7 +280,11 @@ static void refuse(struct bts *b)
 	uint8_t cp[8] = { 0 };
 
 	pr->dirty = 0;
-	/* out of the kernel, for the kind of link it was made for; then the list as the files have it */
+	/*
+	 * Out of the kernel, for the kind of link it was made for, and that link ended: it is
+	 * encrypted with the key that was refused. Then the list as the files have it.
+	 */
+	cp[7] = 1;
 	if (pr->keys.n_ltk) {
 		memcpy(cp, pr->keys.ltk[0].addr, 7);
 		bts_mgmt_cmd(b, (unsigned)b->index, OP_UNPAIR_DEVICE, cp, sizeof(cp), NULL, 0, NULL);

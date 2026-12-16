@@ -113,7 +113,26 @@ int bts_set_on(struct bts *b, unsigned op, const char *what)
  * (bluetoothd's). A program of ours that serves SDP has a record in sdp/ to show for it.
  * 1, 0, or -1: not for this program to find out (the PSM is root's).
  */
+static int foreign_once(struct bts *b);
+
+/*
+ * The test binds the PSM itself for a moment, so two programs that join at the same moment see
+ * each other's test: "taken, and by none of ours" is only believed when it stays that way.
+ */
 int bts_foreign(struct bts *b)
+{
+	int i, r = 0;
+
+	for (i = 0; i < 4; i++) {
+		r = foreign_once(b);
+		if (r != 1)
+			break;
+		usleep(40000 + (unsigned)(getpid() % 7) * 10000);
+	}
+	return r;
+}
+
+static int foreign_once(struct bts *b)
 {
 	char dir[PATH_LEN], path[PATH_LEN + 300];
 	struct dirent *e;
@@ -447,6 +466,13 @@ void bts_unuse(struct bts_use *use)
 		bts_use_end(use, 1);
 }
 
+/* A program that had a wish has gone without taking it back: the adapter's interval is still its doing. */
+static void drop_interval(struct bts *b, const char *name)
+{
+	(void)name;
+	b->interval_set = 1;
+}
+
 void bts_sweep(struct bts *b)
 {
 	sweep_dir(b, "adv", drop_advert);
@@ -454,7 +480,7 @@ void bts_sweep(struct bts *b)
 	sweep_dir(b, "sdp", NULL);
 	sweep_dir(b, "gatt", NULL);
 	sweep_dir(b, "use", NULL);
-	sweep_dir(b, "interval", NULL);
+	sweep_dir(b, "interval", drop_interval);
 	sweep_dir(b, "member", NULL);
 	drop_peers(b);
 	interval_apply(b);	/* a program that wanted a short one may have gone */
