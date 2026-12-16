@@ -166,8 +166,11 @@ static void deliver(void)
 		if (q.gap) {
 			if (gap_cb)
 				gap_cb((esp_gap_ble_cb_event_t)q.event, &q.gap_param);
-		} else if (gatts_cb) {
-			gatts_cb((esp_gatts_cb_event_t)q.event, q.gatts_if, &q.gatts_param);
+		} else {
+			if (gatts_cb)
+				gatts_cb((esp_gatts_cb_event_t)q.event, q.gatts_if, &q.gatts_param);
+			if (q.event == ESP_GATTS_CREAT_ATTR_TAB_EVT)	/* the handles were made for this event, as the stack's own are */
+				free(q.gatts_param.add_attr_tab.handles);
 		}
 	}
 }

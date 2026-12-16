@@ -48,7 +48,7 @@ with btshare.join("myprogram", adapter="hci0") as bt:
 
 The first five return an item. `item.remove()` takes it away, `item.state` is `"pending"`, `"up"` or `"down"`, and an item can be used in a `with` statement.
 
-Channels are ordinary Python sockets.
+Channels are ordinary Python sockets. Close one with `sock.close()`, from the thread that dispatches: that also ends the link to the device when no program uses it any more. A socket that is dropped without `close()` is closed by Python alone, and the library keeps its record of the channel, and the link, until the adapter is left.
 
 ## The event loop
 

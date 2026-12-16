@@ -114,7 +114,7 @@ if device then -- pair, connect, read what the device says
   else
     btshare.write(fd, "\r")
     print(("the device says: %q"):format(btshare.read(fd, 4) or ""))
-    btshare.close(fd)
+    bt:disconnect(fd)
     print("forget: " .. tostring(bt:forget(device)))
   end
   bt:leave()
@@ -144,7 +144,7 @@ while os.time() < finish do
   for i = #channels, 1, -1 do -- what a connection sent goes back to it
     local data = btshare.read(channels[i], 0)
     if data == "" then
-      btshare.close(table.remove(channels, i))
+      bt:disconnect(table.remove(channels, i))
     elseif data then
       btshare.write(channels[i], "lua says: " .. data)
     end

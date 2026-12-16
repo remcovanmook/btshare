@@ -28,11 +28,12 @@ bt.run(Some(Duration::from_secs(10)), || false)?;
 | `pairing_window(seconds, allow, paired)` | Lets other devices pair with this machine. |
 | `connect(Target, done)` and `connect_wait(Target, timeout)` | Open a channel to a device, with a pairing first if asked. |
 | `gatt_connect(GattTarget, done)` and `gatt_connect_wait(GattTarget, timeout)` | Connect to a device's GATT server and give a `GattClient`. |
+| `disconnect(channel)` | Closes a channel and ends the device's link when no program uses it any more. |
 | `forget(address)` | Removes a pairing. |
 
 Each of the first five returns an `Item`. Dropping it removes what was added, so keep it for as long as it should last. An item cannot outlive its adapter.
 
-A channel is an `OwnedFd`: `File::from(fd)` reads and writes it. It does not block.
+A channel is an `OwnedFd`: `File::from(fd)` reads and writes it. It does not block. Close it with `adapter.disconnect(channel)`, which also takes a `File`. Dropping it closes the channel as well, but the library then keeps its record of the channel until the adapter is left, and the link to the device stays up for as long.
 
 ## The GATT client
 

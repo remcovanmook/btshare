@@ -35,15 +35,20 @@ struct adapter {
 	uv_poll_t poll;
 	napi_ref on_adapter;
 	struct gattc *clients;	/* the ones the library still has */
+	struct item *items;	/* what was added and not removed: freed when the adapter is left */
+	struct channel *channels;	/* the open ones: they close through the library while the adapter is there */
 };
 
 struct item {
+	struct item *next;
 	struct adapter *a;
 	struct bts_item *it;
 	napi_ref fn[NFN];	/* 0: state; 1, 2: the kind's own; then read, write, subscribed for each characteristic */
 };
 
 struct channel {
+	struct channel *next;
+	struct adapter *a;	/* NULL: the adapter was left, or the channel was not made by one */
 	napi_env env;
 	int fd;
 	uv_poll_t poll;
@@ -557,6 +562,8 @@ static napi_value js_join(napi_env env, napi_callback_info info)
 	return out;
 }
 
+static void item_free(napi_env env, struct item *i);
+
 static napi_value js_leave(napi_env env, napi_callback_info info)
 {
 	size_t argc = 1;
@@ -569,6 +576,15 @@ static napi_value js_leave(napi_env env, napi_callback_info info)
 	uv_poll_stop(&a->poll);
 	bts_leave(a->b);	/* the reads and writes that wait are answered in here: the connection has gone */
 	a->b = NULL;
+	while (a->items) {	/* the library has removed them with the adapter: what we kept for them goes too */
+		struct item *i = a->items;
+
+		a->items = i->next;
+		item_free(env, i);
+	}
+	for (struct channel *c = a->channels; c; c = c->next)
+		c->a = NULL;	/* they stay open, and the adapter will not be there when they close */
+	a->channels = NULL;
 	while (a->clients) {	/* the library has freed its clients, without a word */
 		struct gattc *c = a->clients;
 
@@ -722,6 +738,8 @@ static napi_value js_add(napi_env env, napi_callback_info info)
 		errno = e;
 		return fail(env);
 	}
+	i->next = a->items;
+	a->items = i;
 	CHECK(napi_create_external(env, i, NULL, NULL, &out));
 	return out;
 }
@@ -743,9 +761,15 @@ static napi_value js_remove(napi_env env, napi_callback_info info)
 	struct item *i = item_arg(env, info, &argc, argv);
 
 	if (i && i->it) {
+		struct item **at;
+
 		if (i->a->b)
 			bts_remove(i->it);
 		i->it = NULL;
+		for (at = &i->a->items; *at && *at != i; at = &(*at)->next)
+			;
+		if (*at)
+			*at = i->next;
 		item_free(env, i);
 	}
 	return undefined(env);
@@ -1130,11 +1154,12 @@ static void channel_poll(uv_poll_t *h, int status, int events)
 	END(env);
 }
 
-/* channelOpen(fd, onData): the channel, reading from now on. */
+/* channelOpen(fd, onData [, adapter]): the channel, reading from now on. ADAPTER: the one that handed out the fd. */
 static napi_value js_channel_open(napi_env env, napi_callback_info info)
 {
-	size_t argc = 2;
-	napi_value argv[2], out;
+	size_t argc = 3;
+	napi_value argv[3], out;
+	struct adapter *a = NULL;
 	struct channel *c = calloc(1, sizeof(*c));
 	uv_loop_t *loop;
 	int32_t fd = -1;
@@ -1154,6 +1179,11 @@ static napi_value js_channel_open(napi_env env, napi_callback_info info)
 		return NULL;
 	}
 	c->poll.data = c;
+	if (argc >= 3 && napi_get_value_external(env, argv[2], (void **)&a) == napi_ok && a && a->b) {
+		c->a = a;
+		c->next = a->channels;
+		a->channels = c;
+	}
 	uv_poll_start(&c->poll, UV_READABLE, channel_poll);
 	CHECK(napi_create_external(env, c, NULL, NULL, &out));
 	return out;
@@ -1198,7 +1228,17 @@ static napi_value js_channel_close(napi_env env, napi_callback_info info)
 
 	if (c && c->fd >= 0) {
 		uv_poll_stop(&c->poll);
-		close(c->fd);
+		if (c->a && c->a->b) {
+			struct channel **at;
+
+			for (at = &c->a->channels; *at && *at != c; at = &(*at)->next)
+				;
+			if (*at)
+				*at = c->next;
+			bts_disconnect(c->a->b, c->fd);	/* closes it, and ends the library's record of the channel: a plain close() would leave that until the adapter is left */
+			c->a = NULL;
+		} else
+			close(c->fd);
 		c->fd = -1;
 		napi_delete_reference(env, c->on_data);
 		uv_close((uv_handle_t *)&c->poll, closed);

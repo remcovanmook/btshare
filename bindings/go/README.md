@@ -34,7 +34,7 @@ bt.Run(10*time.Second, nil)
 | `GattConnect(GattTarget, done)` and `GattConnectWait(GattTarget, timeout)` | Connect to a device's GATT server and read what it has. |
 | `Forget(address)` | Removes a pairing. |
 
-A channel is an `*os.File`. It can be read and written from a goroutine of its own, with deadlines.
+A channel is an `*os.File`. It can be read and written from a goroutine of its own, with deadlines. `Close` closes it, but the library keeps its record of the channel until `Leave`, and the link to the device stays up for as long: the module has no call yet that ends the record, because an `*os.File` cannot hand its descriptor back.
 
 ## The GATT client
 

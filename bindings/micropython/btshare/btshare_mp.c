@@ -44,10 +44,14 @@ typedef struct {
     adapter_t *adapter;
     struct bts_gattc *g;
     mp_obj_t connected, notified, disconnected;
-    mp_obj_t calls;     /* a list of the functions that wait for an answer */
 } client_t;
 
-/* A call that waits for its answer: the client, and the function to tell. */
+/*
+ * A call that waits for its answer: the client, and the function to tell. It is kept in the
+ * adapter's list until the library has called back, not in the client: a client that is closed
+ * still has its waiting calls answered, with -1, from the next dispatch, and the collector must
+ * not have freed them by then.
+ */
 typedef struct {
     mp_obj_base_t base;
     client_t *client;
@@ -583,7 +587,6 @@ static void gc_disconnected(struct bts_gattc *g, void *user) {
 
     (void)g;
     c->g = NULL;    /* freed by the library after this */
-    c->calls = mp_obj_new_list(0, NULL);
     unkeep(c->adapter->keep, MP_OBJ_FROM_PTR(c));
     call(c->disconnected, 0, NULL);
 }
@@ -620,7 +623,6 @@ static mp_obj_t adapter_gatt_connect(size_t n_args, const mp_obj_t *pos, mp_map_
     c->connected = v[A_CONNECTED].u_obj;
     c->notified = v[A_NOTIFIED].u_obj;
     c->disconnected = v[A_DISCONNECTED].u_obj;
-    c->calls = mp_obj_new_list(0, NULL);
     t.address = mp_obj_str_get_str(v[A_ADDRESS].u_obj);
     t.security = v[A_ENCRYPTED].u_bool ? BTS_SEC_ENCRYPTED : BTS_SEC_NONE;
     t.pair = v[A_PAIR].u_bool;
@@ -685,7 +687,7 @@ static call_t *new_call(client_t *c, mp_obj_t fn) {
 
     k->client = c;
     k->fn = fn;
-    mp_obj_list_append(c->calls, MP_OBJ_FROM_PTR(k));
+    keep(c->adapter, MP_OBJ_FROM_PTR(k));
     return k;
 }
 
@@ -694,7 +696,7 @@ static void gc_read_done(struct bts_gattc *g, int status, const unsigned char *d
     mp_obj_t args[2] = { mp_obj_new_int(status), status ? mp_const_none : mp_obj_new_bytes(data, len) };
 
     (void)g;
-    unkeep(k->client->calls, MP_OBJ_FROM_PTR(k));
+    unkeep(k->client->adapter->keep, MP_OBJ_FROM_PTR(k));
     call(k->fn, 2, args);
 }
 
@@ -703,7 +705,7 @@ static void gc_done(struct bts_gattc *g, int status, void *user) {
     mp_obj_t args[1] = { mp_obj_new_int(status) };
 
     (void)g;
-    unkeep(k->client->calls, MP_OBJ_FROM_PTR(k));
+    unkeep(k->client->adapter->keep, MP_OBJ_FROM_PTR(k));
     call(k->fn, 1, args);
 }
 
@@ -713,7 +715,7 @@ static mp_obj_t client_read(mp_obj_t self_in, mp_obj_t handle, mp_obj_t fn) {
     call_t *k = new_call(c, fn);
 
     if (bts_gattc_read(c->g, (unsigned)mp_obj_get_int(handle), gc_read_done, k) < 0) {
-        unkeep(c->calls, MP_OBJ_FROM_PTR(k));
+        unkeep(c->adapter->keep, MP_OBJ_FROM_PTR(k));
         fail();
     }
     return mp_const_none;
@@ -738,7 +740,7 @@ static mp_obj_t client_write(size_t n_args, const mp_obj_t *pos, mp_map_t *kw) {
     mp_get_buffer_raise(v[A_DATA].u_obj, &data, MP_BUFFER_READ);
     k = new_call(c, v[A_DONE].u_obj);
     if (bts_gattc_write(c->g, (unsigned)v[A_HANDLE].u_int, data.buf, (unsigned)data.len, v[A_ANSWER].u_bool, gc_done, k) < 0) {
-        unkeep(c->calls, MP_OBJ_FROM_PTR(k));
+        unkeep(c->adapter->keep, MP_OBJ_FROM_PTR(k));
         fail();
     }
     return mp_const_none;
@@ -751,7 +753,7 @@ static mp_obj_t client_subscribe(size_t n_args, const mp_obj_t *args) {
     call_t *k = new_call(c, n_args > 3 ? args[3] : mp_const_none);
 
     if (bts_gattc_subscribe(c->g, (unsigned)mp_obj_get_int(args[1]), n_args > 2 ? mp_obj_is_true(args[2]) : 1, gc_done, k) < 0) {
-        unkeep(c->calls, MP_OBJ_FROM_PTR(k));
+        unkeep(c->adapter->keep, MP_OBJ_FROM_PTR(k));
         fail();
     }
     return mp_const_none;
@@ -764,8 +766,7 @@ static mp_obj_t client_close(mp_obj_t self_in) {
     if (c->g) {
         bts_gattc_close(c->g);  /* the library frees it at the next dispatch, without calling "disconnected" */
         c->g = NULL;
-        c->calls = mp_obj_new_list(0, NULL);
-        unkeep(c->adapter->keep, self_in);
+            unkeep(c->adapter->keep, self_in);
     }
     return mp_const_none;
 }

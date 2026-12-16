@@ -193,6 +193,14 @@ Go and Rust were cross-compiled to static binaries. The Node addon was built aga
 
 Not tested from any module: a pairing window, RFCOMM, and a normal user through the helper.
 
+### Closing a channel
+
+The library records every channel it hands out until `bts_disconnect()`. The modules for Python, Node.js, Lua and Rust closed a channel themselves, so the record stayed until the adapter was left. They now close through the library: Python and Node.js when the socket or `Channel` is closed, Lua with `bt:disconnect(fd)` and Rust with `adapter.disconnect(channel)`. The Go module still closes by itself.
+
+Tested on a real adapter for Python only: a script connected over L2CAP to `btshare listen` on the ROCK 5B+, and the record in `use/` was there while the channel was open and gone after `sock.close()`, with the program still joined. For the other three the modules' own checks pass, which need no Bluetooth and open no channel.
+
+Changed in the same round and not tested beyond the modules' checks: the MicroPython module keeps a call that waits for its answer until the library has answered it, also after the client was closed; the Node.js module frees what it kept for an adapter's items when the adapter is left; the bleak backend follows a second `asyncio.run()`; the Bluedroid layer frees the list of handles after the event that carries it.
+
 ## Programs for other stacks
 
 Each layer in `compat/` was tested with examples of its stack, built from their own sources. The example ran on the spare adapter, and a GATT client on another machine connected to it.

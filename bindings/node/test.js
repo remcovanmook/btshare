@@ -15,7 +15,7 @@ console.log('ok: an adapter that is not there is refused')
 
 // The GATT client: with no adapter there is no connection, and every call has to say so.
 const native = require('./btshare.node')
-const notThere = e => e.errno === 107 && e.message.length > 0
+const notThere = e => e.errno === require('os').constants.errno.ENOTCONN && e.message.length > 0
 
 assert.strictEqual(typeof btshare.GattClient, 'function')
 assert.strictEqual(typeof btshare.Adapter.prototype.gattConnect, 'function')

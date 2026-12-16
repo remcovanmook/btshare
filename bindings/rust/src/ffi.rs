@@ -240,6 +240,9 @@ extern "C" {
     pub fn bts_gattc_subscribe(g: *mut bts_gattc, handle: c_uint, on: c_int, done: Option<bts_gattc_done>, user: *mut c_void) -> c_int;
     pub fn bts_gattc_close(g: *mut bts_gattc);
     pub fn bts_disconnect(b: *mut bts, fd: c_int);
+    // src/errno.c: errno values, which differ between kinds of machine
+    pub fn btshare_rs_enotconn() -> c_int;
+    pub fn btshare_rs_etimedout() -> c_int;
     pub fn bts_forget(b: *mut bts, address: *const c_char) -> c_int;
     pub fn bts_adapter(b: *const bts) -> *const c_char;
     pub fn bts_index(b: *const bts) -> c_int;

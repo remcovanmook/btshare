@@ -122,8 +122,12 @@ struct sockaddr_rc {
 
 #define RUN_DIR			"/run/btshare"
 #define KEY_DIR			"/var/lib/btshare"
+/*
+ * Where the helper is. The Makefile says where it installs it; this is for a build that does not
+ * go through the Makefile (Go, Rust), and is where "make install" puts it when nothing else is said.
+ */
 #ifndef BTS_HELPER
-#define BTS_HELPER		"/usr/libexec/btshare-helper"
+#define BTS_HELPER		"/usr/local/libexec/btshare-helper"
 #endif
 
 /* The kernel's key records (include/net/bluetooth/mgmt.h); addr: 6 bytes and the address type. */

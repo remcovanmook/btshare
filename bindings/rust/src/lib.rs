@@ -23,7 +23,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::fmt;
 use std::marker::PhantomData;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -336,7 +336,7 @@ impl ClientState {
 ///
 /// `read`, `write` and `subscribe` take a characteristic's handle and a closure that hears how it
 /// went, from `dispatch`. The connection is closed when the client is dropped. After that, and
-/// after the device has gone, each of them gives an error with errno `ENOTCONN` (107).
+/// after the device has gone, each of them gives an error with errno `ENOTCONN` (107 on most machines).
 pub struct GattClient {
     state: Rc<ClientState>,
 }
@@ -480,7 +480,7 @@ impl GattClient {
     fn live(&self) -> Result<*mut ffi::bts_gattc> {
         let g = self.state.g.get();
         if g.is_null() {
-            return Err(Error::new(107, &format!("the GATT connection to {} is not there", self.state.address)));
+            return Err(Error::new(enotconn(), &format!("the GATT connection to {} is not there", self.state.address)));
         }
         Ok(g)
     }
@@ -667,6 +667,14 @@ unsafe extern "C" fn on_done(_b: *mut ffi::bts, fd: c_int, user: *mut c_void) {
     } else {
         done(Ok(OwnedFd::from_raw_fd(fd)));
     }
+}
+
+fn enotconn() -> i32 {
+    unsafe { ffi::btshare_rs_enotconn() }
+}
+
+fn etimedout() -> i32 {
+    unsafe { ffi::btshare_rs_etimedout() }
 }
 
 fn cstring(s: &str) -> Result<CString> {
@@ -895,7 +903,7 @@ impl Adapter {
         self.connect(t, move |r| *slot.borrow_mut() = Some(r))?;
         self.run(Some(timeout), || result.borrow().is_some())?;
         let r = result.borrow_mut().take();
-        r.unwrap_or_else(|| Err(Error::new(110, &format!("no answer from {address}"))))
+        r.unwrap_or_else(|| Err(Error::new(etimedout(), &format!("no answer from {address}"))))
     }
 
     /// Start a connection to a device's GATT server. The closure is called from `dispatch`, when
@@ -942,7 +950,14 @@ impl Adapter {
         self.gatt_connect(t, move |r| *slot.borrow_mut() = Some(r))?;
         self.run(Some(timeout), || result.borrow().is_some())?;
         let r = result.borrow_mut().take();
-        r.unwrap_or_else(|| Err(Error::new(110, &format!("no answer from {address}"))))
+        r.unwrap_or_else(|| Err(Error::new(etimedout(), &format!("no answer from {address}"))))
+    }
+
+    /// Close a channel that `listen` or `connect` gave, and end the device's link when no
+    /// program uses the device any more. Dropping the `OwnedFd` closes the channel too, but the
+    /// library then keeps its record of it until the adapter is left, and with it the link.
+    pub fn disconnect(&self, channel: impl Into<OwnedFd>) {
+        unsafe { ffi::bts_disconnect(self.b, channel.into().into_raw_fd()) }
     }
 
     /// Forget the pairing with a device.
@@ -1078,7 +1093,7 @@ mod tests {
         assert!(clients.borrow().is_empty());
         assert!(!client.is_connected());
         for e in [client.read(1, |_| ()).unwrap_err(), client.write(1, b"x", true, |_| ()).unwrap_err(), client.subscribe(1, true, |_| ()).unwrap_err()] {
-            assert_eq!(e.errno, 107);
+            assert_eq!(e.errno, enotconn());
             assert!(e.why.contains("AA:BB:CC:DD:EE:FF"));
         }
         client.close(); // nothing to close: the library is not called
