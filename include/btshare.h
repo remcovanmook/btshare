@@ -4,8 +4,7 @@
  *
  * A program joins an adapter, adds what it offers, connects to other devices, and leaves. The
  * library follows the rules that make this safe next to other programs that use it
- * (docs/DESIGN.md). So far there are join and leave, add and remove for advertisements, scans and listeners,
- * and connect and disconnect.
+ * (docs/DESIGN.md).
  *
  * The library starts no threads and does not block for long. bts_fd() is a file descriptor for
  * the program's own poll loop; when it is readable the program calls bts_dispatch(), and the
@@ -80,6 +79,7 @@ enum bts_kind {
 	BTS_SCAN,
 	BTS_LISTEN,
 	BTS_PAIRING,
+	BTS_GATT_SERVICE,
 };
 
 enum bts_item_state {
@@ -197,6 +197,45 @@ struct bts_pairing {
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
 };
 
+/*
+ * A GATT service: characteristics that other devices read, write and subscribe to over LE.
+ *
+ * One program on the adapter serves GATT for all of them (the kernel has one GATT channel for
+ * each link). Which program that is, is settled between the programs and is not visible here:
+ * READ, WRITE and SUBSCRIBED are called from bts_dispatch() in the same way either way.
+ *
+ * READ fills OUT (at most 512 bytes) and returns the length, or -1 to refuse. WRITE returns 0,
+ * or -1 to refuse. SUBSCRIBED tells that a device wants, or no longer wants, the notifications
+ * of a characteristic. bts_notify() sends a new value to the devices that want it.
+ *
+ * At most 8 characteristics. UUIDs are 2 or 16 bytes, as they are written. GATT is for small
+ * values that are looked up; for a stream of data, tell the device a PSM in a characteristic and
+ * use a listener.
+ */
+enum {
+	BTS_CHRC_READ = 0x02,
+	BTS_CHRC_WRITE_NO_ANSWER = 0x04,
+	BTS_CHRC_WRITE = 0x08,
+	BTS_CHRC_NOTIFY = 0x10,
+};
+
+struct bts_chrc {
+	const unsigned char *uuid;
+	unsigned uuid_len;
+	unsigned properties;	/* BTS_CHRC_* */
+	int encrypted;		/* only over an encrypted link */
+};
+
+struct bts_gatt {
+	const unsigned char *uuid;
+	unsigned uuid_len;
+	const struct bts_chrc *chrcs;
+	unsigned n_chrcs;
+	int (*read)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user);
+	int (*write)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const unsigned char *data, unsigned len, void *user);
+	void (*subscribed)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, int on, void *user);
+};
+
 struct bts_spec {
 	enum bts_kind kind;
 	union {
@@ -204,6 +243,7 @@ struct bts_spec {
 		struct bts_scan scan;
 		struct bts_listen listen;
 		struct bts_pairing pairing;
+		struct bts_gatt gatt;
 	};
 	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);	/* or NULL */
 	void *user;
@@ -213,6 +253,9 @@ struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
 void bts_remove(struct bts_item *item);
 enum bts_item_state bts_state(const struct bts_item *item);
 unsigned bts_number(const struct bts_item *item);	/* a listener's PSM or channel */
+
+/* Notify: a new value of characteristic CHRC of a GATT service, to the devices that subscribed. 0, or -1. */
+int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);
 
 /*
  * Connect and disconnect.

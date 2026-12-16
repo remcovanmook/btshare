@@ -13,6 +13,9 @@
  *                                 over LE with a connectable advertisement "share-NAME"
  *   btshare connect NAME ADAPTER ADDRESS l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]
  *                                 join, connect, and pass lines between the terminal and the channel
+ *   btshare gatt NAME ADAPTER UUID16
+ *                                 join, and offer a GATT service with that UUID (four hex digits):
+ *                                 a value to read and write, and one that counts every second
  *   btshare pairing NAME ADAPTER [SECONDS]
  *                                 join, and let devices pair with this machine, with a
  *                                 connectable advertisement "share-NAME"
@@ -291,6 +294,83 @@ static void share_advert(struct bts *b, const char *name)
 		fprintf(stderr, "btshare: no advertisement: %s\n", bts_why());
 }
 
+static char gatt_value[100];
+static int gatt_subscribers;
+
+static int gatt_read(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user)
+{
+	(void)item;
+	(void)user;
+	if (chrc != 0)
+		return -1;
+	printf("%s reads the value\n", peer->address);
+	fflush(stdout);
+	memcpy(out, gatt_value, strlen(gatt_value));
+	return (int)strlen(gatt_value);
+}
+
+static int gatt_write(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const unsigned char *data, unsigned len, void *user)
+{
+	(void)item;
+	(void)user;
+	if (chrc != 0 || len >= sizeof(gatt_value))
+		return -1;
+	memcpy(gatt_value, data, len);
+	gatt_value[len] = 0;
+	printf("%s writes the value: %u bytes\n", peer->address, len);
+	fflush(stdout);
+	return 0;
+}
+
+static void gatt_subscribed(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, int on, void *user)
+{
+	(void)item;
+	(void)user;
+	(void)chrc;
+	gatt_subscribers += on ? 1 : gatt_subscribers ? -1 : 0;
+	printf("%s %s the counter\n", peer->address, on ? "subscribes to" : "no longer wants");
+	fflush(stdout);
+}
+
+static int cmd_gatt(const char *name, const char *adapter, const char *uuid16)
+{
+	unsigned u = (unsigned)strtoul(uuid16, NULL, 16), count = 0;
+	unsigned char su[2] = { (unsigned char)(u >> 8), (unsigned char)u }, c0[2] = { su[0], (unsigned char)(su[1] + 1) },
+		      c1[2] = { su[0], (unsigned char)(su[1] + 2) };
+	struct bts_chrc chrcs[2] = { { .uuid = c0, .uuid_len = 2, .properties = BTS_CHRC_READ | BTS_CHRC_WRITE },
+				     { .uuid = c1, .uuid_len = 2, .properties = BTS_CHRC_NOTIFY } };
+	struct bts_spec spec = { .kind = BTS_GATT_SERVICE, .gatt = { .uuid = su, .uuid_len = 2, .chrcs = chrcs, .n_chrcs = 2,
+				 .read = gatt_read, .write = gatt_write, .subscribed = gatt_subscribed } };
+	struct bts *b = joined(name, adapter);
+	struct bts_item *svc;
+	struct pollfd p[2];
+	char text[40];
+
+	if (!b)
+		return 1;
+	snprintf(gatt_value, sizeof(gatt_value), "hello from %s", name);
+	svc = bts_add(b, &spec);
+	if (!svc) {
+		fprintf(stderr, "btshare: %s\n", bts_why());
+		bts_leave(b);
+		return 1;
+	}
+	printf("GATT service %04x\n", u);
+	fflush(stdout);
+	share_advert(b, name);
+	p[0] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
+	p[1] = (struct pollfd){ .fd = stop_fd(), .events = POLLIN };
+	while (poll(p, 2, 1000) >= 0 && !p[1].revents) {
+		if (p[0].revents && bts_dispatch(b) < 0)
+			break;
+		if (!p[0].revents && gatt_subscribers)
+			bts_notify(svc, 1, text, (unsigned)snprintf(text, sizeof(text), "%s %u", name, ++count));
+	}
+	bts_leave(b);
+	printf("left\n");
+	return 0;
+}
+
 static int cmd_pairing(const char *name, const char *adapter, const char *seconds)
 {
 	struct bts *b = joined(name, adapter);
@@ -501,6 +581,8 @@ int main(int argc, char **argv)
 
 		return cmd_listen(argv[2], argv[3], argv[4], argc - enc == 6 ? argv[5] : NULL, enc);
 	}
+	if (argc == 5 && !strcmp(argv[1], "gatt"))
+		return cmd_gatt(argv[2], argv[3], argv[4]);
 	if ((argc == 4 || argc == 5) && !strcmp(argv[1], "pairing"))
 		return cmd_pairing(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
 	if (argc == 5 && !strcmp(argv[1], "forget"))
@@ -530,6 +612,7 @@ usage:
 			"       btshare scan NAME hciN|ADDRESS [active] [UUID128]\n"
 			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER] [encrypted]\n"
 			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]\n"
+			"       btshare gatt NAME hciN|ADDRESS UUID16\n"
 			"       btshare pairing NAME hciN|ADDRESS [SECONDS]\n"
 			"       btshare forget NAME hciN|ADDRESS DEVICE\n"
 			"       btshare advertise NAME hciN|ADDRESS LOCALNAME [connectable]\n"

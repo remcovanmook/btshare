@@ -167,6 +167,7 @@ struct bts {
 	long discover_due;	/* when to try a round again */
 	struct bts_pair *pair;		/* pairing.c */
 	struct bts_sdp *sdp;		/* sdp.c */
+	struct bts_gattd *gatt;		/* gatt.c */
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
@@ -189,6 +190,11 @@ struct bts_item {
 	long until;
 	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+	/* a GATT service */
+	unsigned gatt_seq;
+	int (*g_read)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user);
+	int (*g_write)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const unsigned char *data, unsigned len, void *user);
+	void (*g_subscribed)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, int on, void *user);
 	/* a listener */
 	char record[48];	/* its record's file in sdp/, if it is a service */
 	int fd;
@@ -247,6 +253,13 @@ void bts_connect_work(struct bts *b);
 void bts_connect_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
 long bts_connect_due(struct bts *b);
 void bts_connect_drop(struct bts *b);
+
+/* gatt.c */
+struct bts_item *bts_gatt_add(struct bts *b, const struct bts_gatt *g);
+void bts_gatt_remove(struct bts_item *item);
+void bts_gatt_work(struct bts *b);
+long bts_gatt_due(struct bts *b);
+void bts_gatt_drop(struct bts *b);
 
 /* sdp.c */
 int bts_sdp_publish(struct bts *b, const uint8_t *uuid, unsigned uuid_len, unsigned channel, const char *name, char *file, size_t file_len);
