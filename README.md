@@ -2,7 +2,7 @@
 
 btshare is a C library that lets several programs use one Bluetooth adapter on Linux at the same time, without bluetoothd, D-Bus or any other program in charge.
 
-The kernel already lets programs share most of an adapter. What is missing is a set of rules, and a place where programs can see each other's claims. btshare supplies both: the rules are in the library, and the claims are files in `/run/btshare`. [docs/DESIGN.md](docs/DESIGN.md) describes the kernel's behaviour as tested, the rules, and the design.
+The kernel already lets programs share most of an adapter. What is missing is a set of rules, and a place where programs can see each other's claims. btshare supplies both: the rules are in the library, and the claims are files in `/run/btshare`. [docs/DESIGN.md](docs/DESIGN.md) describes how the kernel behaves, the rules, and how the library works.
 
 ## State
 
@@ -11,12 +11,14 @@ The library is young and has been tested on one kernel and one adapter. It can:
 - **Join** an adapter: switch it on, load the stored pairing keys into the kernel, and clean up after programs that exited without leaving.
 - **Advertise.** Each program gets a slot of its own, and the library keeps the advertisement on air.
 - **Scan**, by listening all the time or by asking devices actively. Any number of programs can scan at once.
-- **Listen** on an L2CAP PSM or an RFCOMM channel, and **connect** to another device. A request that the other device lost is made again.
+- **Listen** on an L2CAP PSM or an RFCOMM channel, and **connect** to another device. The library brings the link up before it asks for a channel, because a request sent as the link comes up can be lost.
 - **Pair**: open a window in which other devices can pair with the machine, or pair with a device before connecting to it. The keys are stored in one place for all programs.
 - **Offer RFCOMM services** that other devices can find (SDP), and **GATT services**. One of the programs answers for all of them, and another takes over when it goes.
 - **Work without root**, for the members of one group, through a small helper.
 
-[docs/DESIGN.md](docs/DESIGN.md) lists what is missing and what is untested.
+It can be used from C, and from Python, Lua, Go, Rust and Node.js (see "Other languages" below). btclient, the small console client of [bt-console](https://github.com/remcovanmook/bt-console), uses it.
+
+The "Limits" section of [docs/DESIGN.md](docs/DESIGN.md) lists what is not built, not tested and still to decide.
 
 ## Building
 
@@ -27,7 +29,7 @@ make check
 
 `make` builds `libbtshare.a`, `libbtshare.so.0`, the `btshare` tool and `btshare-helper`. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
 
-Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), the modules for Python, Lua, Go, Rust and Node (`make check-python` and so on), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/DESIGN.md](docs/DESIGN.md) says what was.
+Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), the modules for Python, Lua, Go, Rust and Node (`make check-python` and so on), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/TESTING.md](docs/TESTING.md) says what was.
 
 ## Trying it
 
@@ -55,7 +57,9 @@ To print the devices nearby, asking each for its name:
 sudo ./btshare scan myscanner hci0 active
 ```
 
-Do not use btshare on an adapter that bluetoothd manages. bluetoothd does not follow btshare's rules, and nothing in btshare checks for it yet.
+The tool can also listen, connect, open a pairing window and offer a GATT service. `./btshare` without arguments lists its commands.
+
+A join is refused on an adapter that bluetoothd or `btconsole serve` manages, because those programs do not follow btshare's rules. The check looks for their SDP server, so it does not notice a bluetoothd that is set to LE only.
 
 ## Without root
 

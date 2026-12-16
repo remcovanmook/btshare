@@ -1,0 +1,136 @@
+# How btshare was tested
+
+Two kinds of test exist.
+
+**Tests that need no Bluetooth** run on every push and pull request (`.github/workflows/ci.yml`), and locally with `make check` and the other `check-` targets. They cover claims, key files, the choice of an advertising slot, the scan filter, the layout of the header's structures as each module describes them, and calls that cannot work.
+
+**Tests on a real adapter** were made by hand. This document records them: what was done and what happened. They are not repeated automatically, so a later change can break something here without CI noticing.
+
+## The setup
+
+A ROCK 5B+ with kernel 6.1 and two adapters. The programs under test shared a Realtek USB adapter that nothing else used. The other adapter in the same machine ran `btconsole serve` and was the device they connected to, paired with and were heard by. SDP was read with BlueZ's `sdptool` from another machine.
+
+Everything below is from this one kernel and this one adapter.
+
+## The kernel's behaviour
+
+Each "program" was a separate management socket or L2CAP socket; a pairing was made by btclient while two other sockets listened. For the GATT listener, handover and crash tests the roles were the other way round: separate processes listened on the Realtek adapter, and a test socket on the other adapter was the device that connected. The requests in those tests were plain ATT requests without encryption.
+
+Not tested: other kernels, classic Bluetooth inquiry, extended advertising with more than four slots, and adapters with a filter in the controller.
+
+## Joining and leaving
+
+On the same ROCK 5B+ and adapter, with the `btshare` tool as the program:
+
+- a join loaded a made-up key from a key file into the kernel
+- a second join under the same name was refused; one under another name worked
+- another program switched the adapter off and on: both events were reported, and the key stayed in the kernel
+- a program that was killed left its claim behind; the next program to join removed it
+- a scan filter with the claim of a program that had gone was removed from the kernel by the next join
+- the adapter's USB driver was unbound and bound again: the program was told that the adapter had gone and come back, and the key was in the kernel again
+- with another program holding the adapter on an HCI user channel, the join failed and said so
+- a join as a normal user, with no helper installed, failed and said that it needs root
+- on a machine that runs bluetoothd, a join was refused, and nothing was created in `/run`
+
+
+## Advertising
+
+A second adapter in the same machine listened, with a scan filter so that the kernel reported every advertisement and not one per address.
+
+- two programs each added an advertisement, got slots 4 and 3, and both were heard
+- a device connected through one of them: both were heard while it was connected and after it had gone
+- another program removed all advertisements: both programs were told and both were heard again
+- another program switched the adapter off and on: both reported "down", then "up", and were heard again
+- with four programs, the fourth advertisement was reported as "down": the adapter refused it
+- a fifth program was refused, with every slot claimed
+- a program was killed: its advertisement stayed on air until the next program joined, and was gone after that
+- after the programs had left, nothing was heard
+
+## Scanning
+
+- one program listened for everything and one for the service of `btconsole serve`: the first reported 22 devices in six seconds, the second the four boxes that were in range
+- a third program asked actively for the same service: it got the four boxes with their names, in six reports over thirteen seconds
+- another program switched the adapter off and on: the scans reported "down", then "up", and went on
+- the adapter's USB driver was unbound and bound: the scans reported "down" and "up", and the filter was in the kernel again with its claim
+- two listening programs were killed: their filters stayed in the kernel until the next program joined, and were gone after that
+- an ordinary user, through the helper, ran the active scan with the same result
+
+## Listening and connecting
+
+The device at the other end was the `btconsole serve` on the second adapter, or a plain socket there.
+
+- two programs listened, one of them an ordinary user, and got PSMs 0x80 and 0x81; a third was refused a number that was taken
+- a device connected to both listeners and got back what it sent
+- two RFCOMM listeners got channels 1 and 2 (no device connected to them: that needs a pairing)
+- a listener accepted a connection after the adapter's USB driver had been unbound and bound
+- with a key from a pairing in the key directory and none in the kernel, a program connected to the box's console over an encrypted L2CAP channel and over RFCOMM, and got its login prompt; an ordinary user did the same
+- without the key file the connection failed, with "could not be encrypted"
+- a PSM where nothing listens was reported as refused
+- an address that is no device was reported as not answering, after thirty seconds
+- two programs asked for the GATT channel to one device: the second was told that another program has it, while a third program opened the console channel on the same link
+- an unencrypted channel to a plain listener connected, and data went both ways
+
+The last two were first tested before the library brought the link up ahead of its request. Then the first request was lost each time, and the second, three seconds later, was answered. With the link brought up first, nothing was lost.
+
+## Pairing
+
+The box was the `btconsole serve` on the second adapter.
+
+- a connection that asks for a pairing, with the box not in pairing mode: refused, in five seconds, and "bondable" was off again afterwards
+- with the box in pairing mode: paired, the keys stored, and the console's login prompt came over the encrypted channel
+- again: paired already, and connected
+- RFCOMM to the box with the link key that the LE pairing had brought along
+- `bts_forget`: the key file was gone, and an encrypted connection failed
+- an ordinary user did the same through the helper; the key file it caused belongs to root and the user cannot read it
+- with a pairing window open, a second program that wanted one was refused
+- a device paired with this machine through the window, on its third attempt (the first two were lost on the way), and then used an encrypted L2CAP listener and an encrypted RFCOMM listener
+- the window closed after its time, and "bondable" was off again
+
+A fault this found: the management socket delivers the events of every adapter in the machine, and the library took the other adapter's keys for its own. It looks at its own adapter's events only now.
+
+## SDP
+
+Read with BlueZ's `sdptool` from another machine.
+
+- two programs, one an ordinary user, each offered an RFCOMM service: both records were found, with their names and channels
+- the program that served was killed: within seconds the other one served, through a listener that the helper opened, and its own record was the only one left
+
+## GATT
+
+The device was a test program on the second adapter that speaks ATT.
+
+- two programs, root and an ordinary user, each offered a service: the device found both over one connection
+- it read the holder's own value and the other program's, wrote the other program's and read it back
+- it subscribed to a counter in each and got notifications from both
+- the holder left: the device stayed connected, read the other program's value on the same connection, and went on getting its notifications; it was told that the table had changed, and found one service
+- a third program came: the device was told, found its service, and read its value, passed on by a holder that is an ordinary user to an owner that is root
+- the holder was killed: the device's connection broke, the third program became the holder, and the device connected again and read its value
+
+## The helper
+
+With the helper installed setuid root for the test user's group:
+
+- a user outside the group could not join, and was told why
+- a user in the group joined, with a key loaded from a key file that the user could not read
+- the user's program advertised and was heard, and came back after a device had connected
+- a root program advertised beside it and was killed; the user's next join removed its claim and its advertisement
+
+## btclient
+
+btclient uses the library to join, scan and pair. Its tests are in bt-console's `btclient/README.md`. They include a pairing straight after a scan, which is the case that showed the lost first request most clearly.
+
+## The modules for other languages
+
+Each module has a demo program that uses every part of it (`examples/` in its directory; for Python the test was a script of the same shape). Each was run on the same adapter, against the second adapter and its `btconsole serve`, and each passed:
+
+- join; a second join under the same name was refused with the library's message
+- an active scan for the service of `btconsole serve` found the four boxes in range, with their names
+- advertise and listen: a device connected, sent a line and got it back
+- a GATT service: the device found it, read a value, wrote it and read it back, subscribed and got notifications
+- pair with the box, open an encrypted channel to its console, forget the pairing
+
+Python also ran with asyncio: a connection attempt and a scan in one loop.
+
+Go and Rust were cross-compiled to static binaries. The Node addon was built against Node 22's headers and ran under Node 20.
+
+Not tested from any module: a pairing window, RFCOMM, and a normal user through the helper.
