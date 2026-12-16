@@ -27,6 +27,8 @@ make check
 
 `make` builds `libbtshare.a`, the `btshare` tool and `btshare-helper`. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
 
+Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/DESIGN.md](docs/DESIGN.md) says what was.
+
 ## Trying it
 
 ```bash

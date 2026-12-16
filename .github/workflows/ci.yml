@@ -1,0 +1,72 @@
+# The fast gate: builds and unit tests on every push to main and every pull request. A few minutes
+# end to end, on Linux runners. Nothing here needs Bluetooth: what needs an adapter is tested by
+# hand, and docs/DESIGN.md says how.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # make and make check, with both compilers; warnings are errors (the Makefile's own flags)
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make CC=${{ matrix.cc }}
+      - run: make check CC=${{ matrix.cc }}
+      - run: ./btshare status
+
+  # the unit tests again, with the address and undefined-behaviour sanitizers
+  sanitizers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: make check CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+
+  # the library without the kinds of item a small program leaves out: it must still compile and link
+  small:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: make check-small
+
+  # static musl builds for other machines, with zig: a 64-bit one, 32-bit ones, and a big-endian one
+  cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: x86_64, target: x86_64-linux-musl, flags: "" }
+          - { name: aarch64, target: aarch64-linux-musl, flags: "" }
+          - { name: riscv32, target: riscv32-linux-musl, flags: "-mcpu=generic_rv32+m+a+c -mabi=ilp32" }
+          - { name: armv7, target: arm-linux-musleabihf, flags: "-mcpu=generic+v7a+vfp3d16-neon-d32" }
+          - { name: mips, target: mips-linux-musleabi, flags: "-mcpu=mips32r2 -msoft-float" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install ziglang==0.17.1
+      - run: >
+          make CC="python3 -m ziglang cc -target ${{ matrix.target }} ${{ matrix.flags }}"
+          AR="python3 -m ziglang ar" CFLAGS="-Os -Wno-unused-command-line-argument" LDFLAGS=-static
+      - if: matrix.name == 'x86_64'
+        run: >
+          make check CC="python3 -m ziglang cc -target ${{ matrix.target }}"
+          AR="python3 -m ziglang ar" CFLAGS="-Os -Wno-unused-command-line-argument" LDFLAGS=-static
+      - run: ls -l btshare btshare-helper libbtshare.a
