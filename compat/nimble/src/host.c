@@ -416,7 +416,7 @@ static void found(struct bts_item *item, const struct bts_found *dev, void *user
 	(void)item;
 	(void)user;
 	ev.disc.event_type = dev->connectable ? BLE_HCI_ADV_RPT_EVTYPE_ADV_IND : BLE_HCI_ADV_RPT_EVTYPE_NONCONN_IND;
-	ev.disc.length_data = (uint8_t)dev->data_len;
+	ev.disc.length_data = (uint8_t)(dev->data_len > 255 ? 255 : dev->data_len);	/* NimBLE's field is one byte */
 	ev.disc.data = dev->data;
 	ev.disc.rssi = (int8_t)dev->rssi;
 	addr_from(&ev.disc.addr, dev->address, dev->random);
@@ -590,6 +590,8 @@ static int start_services(void)
 
 		if (s->def->type != BLE_GATT_SVC_TYPE_PRIMARY)
 			continue;	/* a secondary service is only there to be included, which is not done */
+		if (s->item)
+			continue;	/* added by an earlier nimble_port_run(): a program may stop and run again */
 		spec.gatt.uuid_len = uuid_written(s->uuid, s->def->uuid);
 		spec.gatt.uuid = s->uuid;
 		for (s->n = 0; c && c->uuid; c++, s->n++) {
@@ -624,7 +626,8 @@ static int start_services(void)
 			continue;
 		memset(&reg, 0, sizeof(reg));
 		reg.op = BLE_GATT_REGISTER_OP_SVC;
-		reg.svc.handle = (uint16_t)(s->handle[0] - 2);
+		/* two before its first characteristic's value: asked of the library, since a service may have no characteristic */
+		reg.svc.handle = (uint16_t)(bts_gatt_handle(s->item, 0) - 2);
 		reg.svc.svc_def = s->def;
 		ble_hs_cfg.gatts_register_cb(&reg, ble_hs_cfg.gatts_register_arg);
 		for (k = 0; k < s->n; k++) {
@@ -869,6 +872,7 @@ esp_err_t nimble_port_deinit(void)
 		bts_leave(bts);
 	bts = NULL;
 	n_svcs = 0;
+	memset(svcs, 0, sizeof(svcs));	/* their items went with the adapter: a later start adds them anew */
 	synced = 0;
 	memset(&adv, 0, sizeof(adv));
 	memset(&disc, 0, sizeof(disc));
@@ -910,7 +914,7 @@ void nimble_port_run(void)
 			ble_hs_cfg.reset_cb(BLE_HS_EUNKNOWN);
 		return;
 	}
-	if (wants_pairing()) {
+	if (wants_pairing() && !pairing) {	/* not a second one when the program runs again */
 		struct bts_spec spec = { .kind = BTS_PAIRING };
 
 		spec.pairing.paired = on_paired;
@@ -919,9 +923,9 @@ void nimble_port_run(void)
 			fprintf(stderr, "nimble on btshare: devices cannot pair now: %s\n", bts_why());
 	}
 	synced = 1;
+	stopping = 0;	/* before the program is told: it may stop from there */
 	if (ble_hs_cfg.sync_cb)
 		ble_hs_cfg.sync_cb();
-	stopping = 0;
 	while (!stopping) {
 		struct pollfd p = { .fd = bts_fd(bts), .events = POLLIN };
 		struct ble_gap_event ev;

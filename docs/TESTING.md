@@ -218,6 +218,12 @@ NimBLE, with ESP-IDF's `bleprph`:
 - the example reported the connection, the subscription with its old and new state, and the disconnection
 - the example started advertising again after the disconnection, and a second connection went the same way
 
+NimBLE again, with a small program of our own that has a service without characteristics and one with, stops from its sync callback and runs a second time:
+
+- both services were registered with a handle that the table has; the layer as it was gave the empty one 65534
+- the stop from the sync callback ended the run; the layer as it was lost it, and the program ran until it was killed
+- in the second run the program still had its two services in `gatt/`. The layer as it was adds them a second time; that is from reading its code and was not seen, because its first run did not end
+
 Bluedroid, with ESP-IDF's `gatt_server` and `gatt_server_service_table`:
 
 - both examples got their events in the order an ESP32 gives them, and the handles an ESP32 gives (40, 42, 43, and 44, 46, 47 for a second service)
