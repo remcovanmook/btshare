@@ -356,6 +356,8 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device);
 int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4]);
 extern const char *bts_bluez_keys;
+int bts_seen_get(const char *key_dir, const char *adapter, const char *device);
+int bts_seen_put(const char *key_dir, const char *adapter, const char *device, int sum);
 unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *device);
 #define BTS_KEY_PRESENT	1u
 #define BTS_KEY_AUTH	2u

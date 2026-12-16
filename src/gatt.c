@@ -51,6 +51,7 @@
 #define G_SUBS		16
 #define G_LINKS		8
 #define G_HOLDERS	4
+#define G_ROOMS		16
 #define ATT_MTU		247
 #define CID_ATT		4
 #define FORWARD_MS	5000	/* an owner that has not answered by then has gone: the device gets an error */
@@ -82,6 +83,7 @@ struct g_conn {
 	int fd;
 	uint16_t mtu;
 	uint8_t peer[7], sc_ccc;
+	uint8_t restored;	/* what the device had subscribed to as a bonded one has been looked up */
 	int n_subs;
 	struct g_sub subs[G_SUBS];
 	/* a request that was passed to its owner and waits for the answer */
@@ -94,14 +96,14 @@ struct g_conn {
 struct g_link { char name[NAME_MAX_LEN + 1]; int fd; };
 
 /* Between holder and owner, over the owner's peer socket. */
-enum { M_READ = 1, M_WRITE, M_SUBSCRIBE, M_NOTIFY = 0x10, M_HANDOVER = 0x20, M_READ_RSP = 0x81, M_WRITE_RSP = 0x82 };
+enum { M_READ = 1, M_WRITE, M_SUBSCRIBE, M_ROOM, M_NOTIFY = 0x10, M_HANDOVER = 0x20, M_READ_RSP = 0x81, M_WRITE_RSP = 0x82 };
 
 struct g_msg {
 	uint8_t type, chrc;
 	uint16_t seq;		/* which of the owner's services */
 	uint32_t id;		/* of a request, back in its answer */
 	uint8_t peer[7];	/* the device */
-	uint8_t status;		/* in an answer: 0, or the ATT error; in a write: 1 when no answer is wanted */
+	uint8_t status;		/* in an answer: 0, or the ATT error; in a write: 1 when no answer is wanted; in a notification: 1 when it is for PEER alone */
 	uint16_t len;
 	uint8_t data[512];
 } __attribute__((packed));
@@ -120,6 +122,8 @@ struct bts_gattd {
 	struct g_attr *attrs;
 	int n_attrs;
 	uint32_t next_id, table_sum;
+	/* an owner's: how long a notification to a device that subscribed may be */
+	struct { uint8_t peer[7], chrc, on; uint16_t seq, room; } rooms[G_ROOMS];
 };
 
 static struct bts_item *item_of(struct bts *b, unsigned seq)
@@ -419,6 +423,47 @@ static int link_to(struct bts *b, const char *name)
 	return fd;
 }
 
+/* An owner keeps how long a notification to each subscribed device may be: the holder says it with the subscription. */
+static void room_set(struct bts_gattd *g, const struct g_msg *m)
+{
+	int i, at = -1, on = m->len && m->data[0];
+
+	for (i = 0; i < G_ROOMS; i++) {
+		if (g->rooms[i].on && g->rooms[i].seq == m->seq && g->rooms[i].chrc == m->chrc && !memcmp(g->rooms[i].peer, m->peer, 6)) {
+			at = i;
+			break;
+		}
+		if (!g->rooms[i].on && at < 0)
+			at = i;
+	}
+	if (at < 0)
+		return;
+	g->rooms[at].on = (uint8_t)on;
+	g->rooms[at].seq = m->seq;
+	g->rooms[at].chrc = m->chrc;
+	memcpy(g->rooms[at].peer, m->peer, 7);
+	g->rooms[at].room = m->len >= 3 ? (uint16_t)(m->data[1] | m->data[2] << 8) : 20;
+}
+
+static unsigned room_of(const struct bts_item *it, unsigned chrc, const struct bts_peer *peer)
+{
+	const struct bts_gattd *g = it->b->gatt;
+	uint8_t addr[6];
+	int i;
+
+	if (!g || !peer || bts_addr_parse(peer->address, addr) < 0)
+		return 0;
+	for (i = 0; i < G_ROOMS; i++)
+		if (g->rooms[i].on && g->rooms[i].seq == it->gatt_seq && g->rooms[i].chrc == chrc && !memcmp(g->rooms[i].peer, addr, 6))
+			return g->rooms[i].room;
+	return 0;
+}
+
+unsigned bts_notify_room(const struct bts_item *it, unsigned chrc, const struct bts_peer *peer)
+{
+	return it->kind == BTS_GATT_SERVICE ? room_of(it, chrc, peer) : 0;
+}
+
 /* An owner's own handling of a read, a write, a subscription: called directly for the holder's own services. */
 static void serve(struct bts *b, const struct g_msg *m, struct g_msg *rsp)
 {
@@ -447,8 +492,15 @@ static void serve(struct bts *b, const struct g_msg *m, struct g_msg *rsp)
 		n = it->g_write ? it->g_write(it, m->chrc, &peer, m->data, m->len, it->user) : -1;
 		rsp->status = n < 0 ? 0x03 : 0;		/* write not permitted */
 		break;
+	case M_ROOM:	/* the device and the holder have agreed on another packet size */
+		rsp->type = 0;
+		for (n = 0; n < G_ROOMS && m->len >= 2; n++)
+			if (b->gatt->rooms[n].on && !memcmp(b->gatt->rooms[n].peer, m->peer, 6))
+				b->gatt->rooms[n].room = (uint16_t)(m->data[0] | m->data[1] << 8);
+		break;
 	case M_SUBSCRIBE:
 		rsp->type = 0;
+		room_set(b->gatt, m);
 		if (it && it->g_subscribed)
 			it->g_subscribed(it, m->chrc, &peer, m->len && m->data[0], it->user);
 		break;
@@ -461,7 +513,7 @@ static void answer_device(struct bts *b, const struct g_msg *rsp);
 static int forward(struct bts *b, const struct g_svc *s, struct g_msg *m)
 {
 	struct g_msg rsp;
-	int fd, quiet = m->type == M_SUBSCRIBE || (m->type == M_WRITE && m->status);
+	int fd, quiet = m->type == M_SUBSCRIBE || m->type == M_ROOM || (m->type == M_WRITE && m->status);
 
 	m->seq = (uint16_t)s->seq;
 	if (!strcmp(s->owner, b->name)) {	/* our own */
@@ -554,10 +606,12 @@ static void subscribe(struct bts *b, struct g_conn *c, const struct g_attr *a, i
 	struct bts_gattd *g = b->gatt;
 	const struct g_svc *s = &g->svcs[a->svc];
 	struct g_sub *sub = sub_find(c, s, a->chrc);
-	struct g_msg m = { .type = M_SUBSCRIBE, .chrc = (uint8_t)a->chrc, .len = 1 };
+	struct g_msg m = { .type = M_SUBSCRIBE, .chrc = (uint8_t)a->chrc, .len = 3 };
 
 	if (!!sub == !!on)
 		return;
+	m.data[1] = (uint8_t)(c->mtu - 3u);
+	m.data[2] = (uint8_t)((c->mtu - 3u) >> 8);
 	if (on) {
 		if (c->n_subs == G_SUBS)
 			return;
@@ -571,6 +625,30 @@ static void subscribe(struct bts *b, struct g_conn *c, const struct g_attr *a, i
 	m.data[0] = (uint8_t)!!on;
 	memcpy(m.peer, c->peer, 7);
 	forward(b, s, &m);
+}
+
+/* What a bonded device last saw of the table, in its key directory: through the helper when this program is not root. */
+static int seen_get(struct bts *b, const struct g_conn *c)
+{
+	char device[18];
+	int sum = -1;
+
+	bts_addr_str(device, c->peer);
+	if (!b->helped)
+		return bts_seen_get(b->key_dir, b->addr_s, device);
+	return bts_helper_ask("seen", b->index, device, NULL, 0, &sum) == 0 ? sum : -1;
+}
+
+static void seen_put(struct bts *b, const struct g_conn *c, int sum)
+{
+	char device[18];
+	int r;
+
+	bts_addr_str(device, c->peer);
+	if (!b->helped)
+		bts_seen_put(b->key_dir, b->addr_s, device, sum);
+	else
+		bts_helper_ask("see", b->index, device, &sum, sizeof(sum), &r);
 }
 
 static void att_pdu(struct bts *b, struct g_conn *c, const uint8_t *p, ssize_t n)
@@ -590,6 +668,19 @@ static void att_pdu(struct bts *b, struct g_conn *c, const uint8_t *p, ssize_t n
 		rsp[1] = ATT_MTU & 0xff;
 		rsp[2] = ATT_MTU >> 8;
 		att_send(c, rsp, 3);
+		for (i = 0; i < c->n_subs && b->gatt; i++) {	/* the owners of what it subscribed to hear the new size */
+			struct g_msg m = { .type = M_ROOM, .chrc = c->subs[i].chrc, .len = 2 };
+			int k;
+
+			m.data[0] = (uint8_t)(c->mtu - 3u);
+			m.data[1] = (uint8_t)((c->mtu - 3u) >> 8);
+			memcpy(m.peer, c->peer, 7);
+			for (k = 0; k < g->n_svcs; k++)
+				if (g->svcs[k].seq == c->subs[i].seq && !strcmp(g->svcs[k].owner, c->subs[i].owner)) {
+					forward(b, &g->svcs[k], &m);
+					break;
+				}
+		}
 		return;
 	case 0x10:	/* Read By Group Type: the primary services */
 		if (n != 7 || p[5] != 0x00 || p[6] != 0x28) {
@@ -701,8 +792,12 @@ static void att_pdu(struct bts *b, struct g_conn *c, const uint8_t *p, ssize_t n
 				att_error(c, p[0], start, (unsigned)vl);
 			return;
 		}
-		if (a->kind == K_SC_CCC)
+		if (a->kind == K_SC_CCC) {
 			c->sc_ccc = p[3];
+			c->restored = 1;
+			if (encrypted(c))	/* a bonded device's wish is kept with its bond */
+				seen_put(b, c, c->sc_ccc & 2 ? (int)(g->table_sum & 0x7fffffff) : -1);
+		}
 		else if (a->kind == K_CCC)
 			subscribe(b, c, a, p[3] & 1);
 		else {
@@ -759,7 +854,8 @@ static void att_pdu(struct bts *b, struct g_conn *c, const uint8_t *p, ssize_t n
 }
 
 /* A value for the devices that subscribed to it. */
-static void notify_devices(struct bts_gattd *g, const char *owner, unsigned seq, unsigned chrc, const uint8_t *data, unsigned len)
+static void notify_devices(struct bts_gattd *g, const char *owner, unsigned seq, unsigned chrc, const uint8_t *data, unsigned len,
+			   const uint8_t *only)
 {
 	uint8_t out[ATT_MTU];
 	int i, k;
@@ -775,7 +871,7 @@ static void notify_devices(struct bts_gattd *g, const char *owner, unsigned seq,
 		struct g_conn *c = &g->conns[i];
 		unsigned room;
 
-		if (c->fd < 0 || !sub_find(c, &g->svcs[k], (int)chrc))
+		if (c->fd < 0 || !sub_find(c, &g->svcs[k], (int)chrc) || (only && memcmp(c->peer, only, 6)))
 			continue;
 		room = c->mtu - 3u;
 		memcpy(out + 3, data, len > room ? room : len);
@@ -783,7 +879,31 @@ static void notify_devices(struct bts_gattd *g, const char *owner, unsigned seq,
 	}
 }
 
+static int notify(struct bts_item *it, unsigned chrc, const uint8_t *only, const void *data, unsigned len);
+
 int bts_notify(struct bts_item *it, unsigned chrc, const void *data, unsigned len)
+{
+	return notify(it, chrc, NULL, data, len);
+}
+
+int bts_notify_to(struct bts_item *it, unsigned chrc, const struct bts_peer *peer, const void *data, unsigned len)
+{
+	unsigned room = it->kind == BTS_GATT_SERVICE ? room_of(it, chrc, peer) : 0;
+	uint8_t addr[7] = { 0 };
+
+	if (!room) {
+		bts_fail(ENOTCONN, "the device has not subscribed to this characteristic");
+		return -1;
+	}
+	if (len > room) {
+		bts_fail(EMSGSIZE, "a notification to this device holds %u bytes", room);
+		return -1;
+	}
+	bts_addr_parse(peer->address, addr);
+	return notify(it, chrc, addr, data, len);
+}
+
+static int notify(struct bts_item *it, unsigned chrc, const uint8_t *only, const void *data, unsigned len)
 {
 	struct bts *b = it->b;
 	struct bts_gattd *g = b->gatt;
@@ -795,8 +915,12 @@ int bts_notify(struct bts_item *it, unsigned chrc, const void *data, unsigned le
 		return -1;
 	}
 	if (g->claim >= 0) {
-		notify_devices(g, b->name, it->gatt_seq, chrc, data, len);
+		notify_devices(g, b->name, it->gatt_seq, chrc, data, len, only);
 		return 0;
+	}
+	if (only) {
+		m.status = 1;
+		memcpy(m.peer, only, 6);
 	}
 	m.len = (uint16_t)len;
 	memcpy(m.data, data, len);
@@ -847,14 +971,40 @@ static int att_listen(struct bts *b)
 }
 
 /* Tell the devices that want to know that the table has changed, from the first service's handle on. */
-static void service_changed(struct bts_gattd *g)
+static const uint8_t sc_ind[7] = { 0x1d, 0x08, 0x00, 0x00, 0x01, 0xff, 0xff };
+
+static void service_changed(struct bts *b)
 {
-	static const uint8_t ind[7] = { 0x1d, 0x08, 0x00, 0x00, 0x01, 0xff, 0xff };
+	struct bts_gattd *g = b->gatt;
 	int i;
 
 	for (i = 0; i < G_CONNS; i++)
-		if (g->conns[i].fd >= 0 && (g->conns[i].sc_ccc & 2))
-			att_send(&g->conns[i], ind, sizeof(ind));
+		if (g->conns[i].fd >= 0 && (g->conns[i].sc_ccc & 2)) {
+			att_send(&g->conns[i], sc_ind, sizeof(sc_ind));
+			if (encrypted(&g->conns[i]))
+				seen_put(b, &g->conns[i], (int)(g->table_sum & 0x7fffffff));
+		}
+}
+
+/*
+ * A bonded device keeps the handles it found, and does not look again when it comes back. Its
+ * wish to be told of changes is kept with its bond, with the table as it last saw it: when the
+ * table is another now, it is told. A device is known to be the bonded one once its link is
+ * encrypted. It is told only of a real difference: an indication that says nothing makes Windows
+ * drop what it was doing.
+ */
+static void restore(struct bts *b, struct g_conn *c)
+{
+	int sum = seen_get(b, c), now = (int)(b->gatt->table_sum & 0x7fffffff);
+
+	c->restored = 1;
+	if (sum < 0)
+		return;
+	c->sc_ccc |= 2;
+	if (sum != now) {
+		att_send(c, sc_ind, sizeof(sc_ind));
+		seen_put(b, c, now);
+	}
 }
 
 static void resign(struct bts *b, int hand_over);
@@ -867,7 +1017,7 @@ static void holder_work(struct bts *b, long now)
 	if (now >= g->look_at) {	/* services come and go */
 		g->look_at = now + HOLDER_MS;
 		if (load_table(b))
-			service_changed(g);
+			service_changed(b);
 	}
 	while ((fd = accept4(g->att_lfd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK)) >= 0) {
 		struct sockaddr_l2 a;
@@ -889,7 +1039,7 @@ static void holder_work(struct bts *b, long now)
 		c->peer[6] = a.l2_bdaddr_type;
 		watch(b, fd);
 		if (load_table(b))
-			service_changed(g);
+			service_changed(b);
 	}
 	for (i = 0; i < G_CONNS && b->gatt; i++) {
 		struct g_conn *c = &g->conns[i];
@@ -906,6 +1056,8 @@ static void holder_work(struct bts *b, long now)
 			conn_close(b, c);
 			continue;
 		}
+		if (c->fd >= 0 && !c->restored && encrypted(c))
+			restore(b, c);
 		if (c->fd >= 0 && c->wait_id && now >= c->wait_until) {	/* its owner did not answer */
 			c->wait_id = 0;
 			att_error(c, c->wait_op, c->wait_h, 0x0e);
@@ -924,7 +1076,7 @@ static void holder_work(struct bts *b, long now)
 			if (m.type == M_READ_RSP || m.type == M_WRITE_RSP)
 				answer_device(b, &m);
 			else if (m.type == M_NOTIFY)
-				notify_devices(g, g->links[i].name, m.seq, m.chrc, m.data, m.len);
+				notify_devices(g, g->links[i].name, m.seq, m.chrc, m.data, m.len, m.status ? m.peer : NULL);
 		}
 		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
 			unwatch_close(b, &g->links[i].fd);	/* the owner has gone: its services go at the next look */
@@ -1021,6 +1173,7 @@ static void adopt(struct bts *b, const uint8_t *p, size_t n, const int *fds, int
 		c->mtu = h.mtu < 23 || h.mtu > ATT_MTU ? 23 : h.mtu;
 		memcpy(c->peer, h.peer, 7);
 		c->sc_ccc = h.sc_ccc;
+		c->restored = 1;	/* by the holder before us */
 		c->n_subs = h.n_subs > G_SUBS ? G_SUBS : h.n_subs;
 		memcpy(c->subs, h.subs, sizeof(c->subs));
 		watch(b, c->fd);
@@ -1076,7 +1229,7 @@ static void owner_work(struct bts *b)
 				close(fds[fd]);
 			if (n < (ssize_t)MSG_HEAD || u.m.len > sizeof(u.m.data) || n != (ssize_t)(MSG_HEAD + u.m.len))
 				continue;
-			if (u.m.type != M_READ && u.m.type != M_WRITE && u.m.type != M_SUBSCRIBE)
+			if (u.m.type != M_READ && u.m.type != M_WRITE && u.m.type != M_SUBSCRIBE && u.m.type != M_ROOM)
 				continue;
 			serve(b, &u.m, &rsp);
 			if (b->gatt && g->holders[i] >= 0 && rsp.type && !(u.m.type == M_WRITE && u.m.status))

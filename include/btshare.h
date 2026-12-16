@@ -315,6 +315,15 @@ BTS_API unsigned bts_gatt_handle(const struct bts_item *item, unsigned chrc);
 
 /* Notify: a new value of characteristic CHRC of a GATT service, to the devices that subscribed. 0, or -1. */
 BTS_API int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);
+/*
+ * The same to one device, for a value that is that device's alone (a stream of data to it). It
+ * fails when the device has not subscribed, and with EMSGSIZE when the value is longer than one
+ * notification to that device holds: bts_notify_room() says how long that is, from the moment
+ * SUBSCRIBED is called for the device (0: it has not subscribed). Nothing says whether the device
+ * got it: a program that sends a stream spaces its notifications itself.
+ */
+BTS_API int bts_notify_to(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const void *data, unsigned len);
+BTS_API unsigned bts_notify_room(const struct bts_item *item, unsigned chrc, const struct bts_peer *peer);
 
 /*
  * Connect and disconnect.

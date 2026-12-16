@@ -466,6 +466,53 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 	return r;
 }
 
+/*
+ * What a bonded device last saw of the GATT table, beside its keys: that it wants to be told of
+ * changes (it subscribed to Service Changed), and the table's sum when it was last told or
+ * looked. The sum, 0 or more; -1: no such record.
+ */
+int bts_seen_get(const char *key_dir, const char *adapter, const char *device)
+{
+	char path[PATH_LEN], text[32];
+	ssize_t n;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/%s/%s/gatt", key_dir, adapter, device);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	text[n] = 0;
+	return (int)(strtoul(text, NULL, 16) & 0x7fffffff);
+}
+
+/* Write that record, or with SUM below 0 remove it. */
+int bts_seen_put(const char *key_dir, const char *adapter, const char *device, int sum)
+{
+	char path[PATH_LEN], text[32];
+	int fd, n, r;
+
+	snprintf(path, sizeof(path), "%s/%s/%s/gatt", key_dir, adapter, device);
+	if (sum < 0)
+		return unlink(path) < 0 && errno != ENOENT ? -1 : 0;
+	mkdir(key_dir, 0700);
+	snprintf(path, sizeof(path), "%s/%s", key_dir, adapter);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, device);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s/gatt", key_dir, adapter, device);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -1;
+	n = snprintf(text, sizeof(text), "%08x\n", (unsigned)sum);
+	r = write(fd, text, (size_t)n) == n ? 0 : -1;
+	close(fd);
+	return r;
+}
+
 /* The groups of a key file that hold keys. */
 static int key_group(const char *line)
 {
@@ -547,6 +594,7 @@ int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, c
 	r = unlink(path) < 0 && errno != ENOENT ? -1 : 0;
 	if (r < 0)
 		bts_fail(errno, "%s: %s", path, strerror(errno));
+	bts_seen_put(key_dir, adapter, device, -1);	/* what it saw of the GATT table goes with the bond */
 	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, device);
 	rmdir(path);
 	if (r == 0 && strcmp(key_dir, BLUEZ_KEYS) && strip_keys(adapter, device) < 0) {
