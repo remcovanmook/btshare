@@ -93,7 +93,8 @@ _paired_cb = CFUNCTYPE(None, c_void_p, POINTER(_Peer), c_int, c_void_p)
 
 
 class _Pairing(Structure):
-    _fields_ = [("seconds", c_uint), ("allow", _allow_cb), ("paired", _paired_cb)]
+    _fields_ = [("seconds", c_uint), ("allow", _allow_cb), ("paired", _paired_cb), ("discoverable", c_int),
+                ("store", c_void_p)]
 
 
 class _Chrc(Structure):

@@ -469,7 +469,13 @@ impl Adapter {
         paired: Option<Box<dyn FnMut(&str, bool)>>,
     ) -> Result<Item<'_>> {
         let spec = ffi::bts_spec::new(ffi::BTS_PAIRING, ffi::bts_spec_u {
-            pairing: ffi::bts_pairing { seconds, allow: if allow.is_some() { Some(on_allow) } else { None }, paired: Some(on_paired) },
+            pairing: ffi::bts_pairing {
+                seconds,
+                allow: if allow.is_some() { Some(on_allow) } else { None },
+                paired: Some(on_paired),
+                discoverable: 0,
+                store: None,
+            },
         });
         self.add(spec, Callbacks { allow, paired, ..Default::default() })
     }

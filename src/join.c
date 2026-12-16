@@ -459,6 +459,37 @@ int bts_keys(const struct bts *b)
 	return b->n_keys;
 }
 
+static void key_from(struct bts_key *k, unsigned bits)
+{
+	k->present = !!(bits & BTS_KEY_PRESENT);
+	k->authenticated = !!(bits & BTS_KEY_AUTH);
+	k->secure_connections = !!(bits & BTS_KEY_SC);
+	k->size = k->present ? bits >> 8 & 0xff : 0;
+}
+
+int bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys)
+{
+	uint8_t peer[6];
+	char device[18];
+	int bits = 0;
+
+	memset(keys, 0, sizeof(*keys));
+	if (!address || bts_addr_parse(address, peer) < 0) {
+		bts_fail(EINVAL, "a device's address: AA:BB:CC:DD:EE:FF");
+		return -1;
+	}
+	bts_addr_str(device, peer);
+	if (!b->helped)
+		bits = (int)bts_keys_of(b->key_dir, b->addr_s, device);
+	else if (bts_helper_ask("keys", b->index, device, NULL, 0, &bits) < 0) {
+		bts_fail(EPERM, "the helper did not say what keys %s has", device);
+		return -1;
+	}
+	key_from(&keys->classic, (unsigned)bits & 0xffff);
+	key_from(&keys->le, (unsigned)bits >> 16);
+	return 0;
+}
+
 /*
  * An event from the kernel that is no answer to a command. It may arrive while a command waits
  * for its answer, so nothing is sent from here: what there is to do waits for bts_dispatch().
@@ -527,6 +558,10 @@ int bts_dispatch(struct bts *b)
 		b->index = (int)index;
 		b->n_added = 0;
 		bts_setup(b);
+		/* what was switched on for the program's items is off on an adapter that is new */
+		if (b->set_connectable && (b->settings & SET_BREDR) && !(b->settings & SET_CONNECTABLE))
+			bts_set_on(b, OP_SET_CONNECTABLE, "connectable");
+		bts_pair_again(b);
 		b->pending |= 1u << BTS_ADAPTER_BACK;
 		b->pending &= ~(1u << BTS_ADAPTER_ON);	/* the setup's own doing */
 	}

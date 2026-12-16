@@ -48,7 +48,7 @@ int main(int argc, char **argv)
 	for (fd = 0; fd < 3; fd++)
 		if (fcntl(fd, F_GETFD) < 0 && open("/dev/null", O_RDWR) != fd)
 			return 1;
-	if (argc < 3 || argc > 4 || (argc == 4) != !strcmp(argv[1], "forget") || (n = strtol(argv[2], &end, 10), *end || end == argv[2] || n < 0 || n > 0xfffe)) {
+	if (argc < 3 || argc > 4 || (argc == 4) != (!strcmp(argv[1], "forget") || !strcmp(argv[1], "keys")) || (n = strtol(argv[2], &end, 10), *end || end == argv[2] || n < 0 || n > 0xfffe)) {
 		fprintf(stderr, "btshare-helper: this is run by programs that use btshare, not by hand\n");
 		return 2;
 	}
@@ -59,7 +59,8 @@ int main(int argc, char **argv)
 			return fail("the socket for the adapter's answers");
 		return 0;
 	}
-	if (strcmp(argv[1], "join") && strcmp(argv[1], "store") && strcmp(argv[1], "forget") && strcmp(argv[1], "sdp"))
+	if (strcmp(argv[1], "join") && strcmp(argv[1], "store") && strcmp(argv[1], "forget") && strcmp(argv[1], "sdp") &&
+	    strcmp(argv[1], "keys"))
 		return 2;
 
 	b.index = (int)n;
@@ -81,6 +82,17 @@ int main(int argc, char **argv)
 		return 3;	/* bluetoothd's adapter, or another program's that does not share: not ours to change */
 	if (bts_dirs(&b, RUN_DIR, (long)self.st_gid) < 0)
 		return fail("the directories");
+	if (!strcmp(argv[1], "keys")) {	/* what keys a device has: the facts, never the keys */
+		uint8_t device[6];
+		char name[18];
+		int r;
+
+		if (bts_addr_parse(argv[3], device) < 0)
+			return 2;
+		bts_addr_str(name, device);
+		r = (int)bts_keys_of(KEY_DIR, b.addr_s, name);
+		return send(3, &r, sizeof(r), MSG_NOSIGNAL) == (ssize_t)sizeof(r) ? 0 : 1;
+	}
 	if (!strcmp(argv[1], "store") || !strcmp(argv[1], "forget")) {
 		struct bts_newkeys k;
 		uint8_t device[6];

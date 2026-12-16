@@ -212,10 +212,42 @@ struct bts_listen {
  *
  * For a device to pair over LE the adapter must be reachable: add a connectable advertisement.
  */
+struct bts_key {
+	int present;
+	int authenticated;	/* a person confirmed the pairing */
+	int secure_connections;
+	unsigned size;		/* the key's, in bytes: 7 to 16 */
+};
+struct bts_device_keys {
+	struct bts_key classic, le;
+};
+/* A key that a pairing has made, before it is stored. */
+struct bts_new_key {
+	const char *address;
+	int random;
+	int classic, le;		/* what the pairing made a key for: one, or both when one key came from the other */
+	struct bts_device_keys had;	/* what the device had before */
+};
+/*
+ * More of a window:
+ *
+ * DISCOVERABLE: the adapter can be found by classic devices that search, for as long as the
+ * window is open. It is put back as it was afterwards.
+ *
+ * STORE, if given, is asked before the key of a pairing is stored, and answers 1 or 0. On 0 the
+ * key is not stored, and the kernel gets back the keys that the device had. The kernel does not
+ * ask before every pairing (a classic "just works" one goes by ALLOW unseen), so this is where a
+ * program can refuse a new key for a device that had one already.
+ *
+ * PAIRED is called for each pairing that was stored, also a device's second, and with OK 0 for
+ * one that failed or was refused.
+ */
 struct bts_pairing {
 	unsigned seconds;
 	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+	int discoverable;
+	int (*store)(struct bts_item *item, const struct bts_new_key *key, void *user);
 };
 
 /*
@@ -377,6 +409,13 @@ BTS_API void bts_gattc_close(struct bts_gattc *g);
  * 0, or -1 with errno and bts_why().
  */
 BTS_API int bts_forget(struct bts *b, const char *address);
+/* The same, and the device's links are ended: for a device that is to be kept out from now. */
+BTS_API int bts_forget_links(struct bts *b, const char *address);
+/*
+ * What keys a device has, for classic Bluetooth and for LE: from the key files, which a program
+ * need not be able to read itself. 0, or -1 with bts_why().
+ */
+BTS_API int bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys);
 BTS_API void bts_disconnect(struct bts *b, int fd);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */

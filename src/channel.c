@@ -119,7 +119,7 @@ struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
 	}
 	/* a device can only open an RFCOMM channel on an adapter that answers when it is called */
 	if (l->transport == BTS_RFCOMM && b->index >= 0 && (b->settings & SET_BREDR) && !(b->settings & SET_CONNECTABLE))
-		bts_set_on(b, OP_SET_CONNECTABLE, "connectable");
+		b->set_connectable = bts_set_on(b, OP_SET_CONNECTABLE, "connectable") == 0 || b->set_connectable;
 	it->b = b;
 	it->kind = BTS_LISTEN;
 	it->claim = -1;

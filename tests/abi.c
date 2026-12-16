@@ -32,7 +32,8 @@ int main(void)
 	S(bts_peer); F(bts_peer, address); F(bts_peer, random); END;
 	S(bts_listen); F(bts_listen, transport); F(bts_listen, number); F(bts_listen, security); F(bts_listen, accepted);
 	F(bts_listen, service_uuid); F(bts_listen, service_uuid_len); F(bts_listen, service_name); END;
-	S(bts_pairing); F(bts_pairing, seconds); F(bts_pairing, allow); F(bts_pairing, paired); END;
+	S(bts_pairing); F(bts_pairing, seconds); F(bts_pairing, allow); F(bts_pairing, paired); F(bts_pairing, discoverable);
+	F(bts_pairing, store); END;
 	S(bts_chrc); F(bts_chrc, uuid); F(bts_chrc, uuid_len); F(bts_chrc, properties); F(bts_chrc, encrypted); END;
 	S(bts_gatt); F(bts_gatt, uuid); F(bts_gatt, uuid_len); F(bts_gatt, chrcs); F(bts_gatt, n_chrcs);
 	F(bts_gatt, read); F(bts_gatt, write); F(bts_gatt, subscribed); END;

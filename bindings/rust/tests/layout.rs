@@ -17,7 +17,7 @@ fn ours() -> Vec<(&'static str, usize, Vec<(&'static str, usize)>)> {
         s!(bts_scan, active, ad_type, value, value_len, repeat_ms, found),
         s!(bts_peer, address, random),
         s!(bts_listen, transport, number, security, accepted, service_uuid, service_uuid_len, service_name),
-        s!(bts_pairing, seconds, allow, paired),
+        s!(bts_pairing, seconds, allow, paired, discoverable, store),
         s!(bts_chrc, uuid, uuid_len, properties, encrypted),
         s!(bts_gatt, uuid, uuid_len, chrcs, n_chrcs, read, write, subscribed),
         s!(bts_spec, kind, u, notice, user),

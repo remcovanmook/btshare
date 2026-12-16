@@ -26,8 +26,11 @@
 
 #include "internal.h"
 
-#define BLUEZ_KEYS	"/var/lib/bluetooth"
-#define MAX_DEVICES	1000	/* far below what one management command holds (65535 bytes) */
+const char *bts_bluez_keys = "/var/lib/bluetooth";	/* the tests put it elsewhere */
+#define BLUEZ_KEYS	bts_bluez_keys
+#define MAX_DEVICES	1000
+#define CMD_MAX		1028	/* a management command, as the kernel takes it by default */
+#define BT_SNDMTU	12
 
 struct keys {
 	struct link_key *lk;
@@ -160,6 +163,47 @@ static void load_device(struct keys *k, const char *dir, const char *peer)
 		k->n_dev++;
 }
 
+/*
+ * What keys DEVICE has in the files, for classic Bluetooth and for LE: BTS_KEY_* bits, the
+ * key's size in the next byte; LE's the same, 16 bits up. A device in both directories has its
+ * keys from the first, as when they are loaded.
+ */
+unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *device)
+{
+	static const char *const groups[] = { "PeripheralLongTermKey", "SlaveLongTermKey", "LongTermKey" };
+	const char *stores[2] = { key_dir, strcmp(key_dir, BLUEZ_KEYS) ? BLUEZ_KEYS : NULL };
+	char text[4096], path[PATH_LEN];
+	uint8_t val[16];
+	unsigned out = 0, t;
+	ssize_t n;
+	int fd, s, i;
+
+	for (s = 0; s < 2 && !out; s++) {
+		if (!stores[s] || snprintf(path, sizeof(path), "%s/%s/%s/info", stores[s], adapter, device) >= (int)sizeof(path))
+			continue;
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		if (n <= 0)
+			continue;
+		text[n] = 0;
+		if (info_key(text, "LinkKey", val) == 0) {
+			t = (unsigned)info_num(text, "LinkKey", "Type", 0);
+			out |= BTS_KEY_PRESENT | (t == 5 || t == 8 ? BTS_KEY_AUTH : 0) | (t == 7 || t == 8 ? BTS_KEY_SC : 0) | 16u << 8;
+		}
+		for (i = 0; i < 3; i++)
+			if (info_key(text, groups[i], val) == 0) {
+				t = (unsigned)info_num(text, groups[i], "Authenticated", 0);
+				out |= (BTS_KEY_PRESENT | (t == 1 || t == 3 ? BTS_KEY_AUTH : 0) | (t == 2 || t == 3 ? BTS_KEY_SC : 0) |
+					((unsigned)info_num(text, groups[i], "EncSize", 16) & 0xff) << 8) << 16;
+				break;
+			}
+	}
+	return out;
+}
+
 /* Every device in <STORE>/<adapter>. */
 static void load_store(struct keys *k, const char *store, const char *adapter)
 {
@@ -242,6 +286,29 @@ int bts_keys_load(struct bts *b)
 		 * Bluetooth, or without LE, refuses the list it has no use for (not supported, invalid
 		 * parameters): that is no failure.
 		 */
+		/*
+		 * A command is 1028 bytes at most, unless the kernel lets the socket's limit be raised.
+		 * A list that does not fit would be refused whole, and a list replaces what the kernel
+		 * had: so what fits is loaded, the key directory's own devices first.
+		 */
+		size_t need = 16 + (size_t)k.n_ltk * sizeof(*k.ltk);
+		uint16_t mtu;
+
+		if (need < 16 + (size_t)k.n_lk * sizeof(*k.lk))
+			need = 16 + (size_t)k.n_lk * sizeof(*k.lk);
+		if (need < 16 + (size_t)k.n_irk * sizeof(*k.irk))
+			need = 16 + (size_t)k.n_irk * sizeof(*k.irk);
+		mtu = need > 65000 ? 65000 : (uint16_t)need;
+		if (need > CMD_MAX && (need > 65000 || setsockopt(b->mgmt, SOL_BLUETOOTH, BT_SNDMTU, &mtu, sizeof(mtu)) < 0)) {
+			size_t room = (need > 65000 ? 65000 : CMD_MAX) - 6;
+
+			if ((size_t)k.n_lk > (room - 3) / sizeof(*k.lk))
+				k.n_lk = (int)((room - 3) / sizeof(*k.lk));
+			if ((size_t)k.n_ltk > (room - 2) / sizeof(*k.ltk))
+				k.n_ltk = (int)((room - 2) / sizeof(*k.ltk));
+			if ((size_t)k.n_irk > (room - 2) / sizeof(*k.irk))
+				k.n_irk = (int)((room - 2) / sizeof(*k.irk));
+		}
 		int lists[3] = {
 			send_list(b, OP_LOAD_LINK_KEYS, 3, k.n_lk, k.lk, sizeof(*k.lk)),
 			send_list(b, OP_LOAD_LTKS, 2, k.n_ltk, k.ltk, sizeof(*k.ltk)),
@@ -287,13 +354,38 @@ static char *put_key(char *p, const uint8_t val[16])
 	return p;
 }
 
+/* Copy [GROUP] of a key file's TEXT, as it is, to P (which ends at END). The new P. */
+static char *carry(char *p, const char *end, const char *text, const char *group)
+{
+	size_t gl = strlen(group);
+	const char *q = text, *e;
+	int in = 0;
+
+	while (*q) {
+		for (e = q; *e && *e != '\n'; e++)
+			;
+		if (*q == '[')
+			in = !strncmp(q + 1, group, gl) && q[1 + gl] == ']';
+		if (in && e > q && p + (e - q) + 3 < end) {
+			if (*q == '[')
+				*p++ = '\n';
+			memcpy(p, q, (size_t)(e - q));
+			p += e - q;
+			*p++ = '\n';
+		}
+		q = *e ? e + 1 : e;
+	}
+	return p;
+}
+
 /*
- * The keys of a pairing, as a new info file for the device: what was there is replaced. The
+ * The keys of a pairing, as a new info file for the device. What the device had for the other
+ * kind of link is kept; the rest of what was there is replaced. The
  * device's directory is named by its identity address: the one its long-term key is for.
  */
 int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k)
 {
-	char text[1024], path[PATH_LEN], peer[18], *p = text;
+	char text[2048], path[PATH_LEN], peer[18], *p = text;
 	const uint8_t *id = k->n_ltk ? k->ltk[0].addr : k->has_lk ? k->lk.addr : k->peer;
 	int type = k->n_ltk ? k->ltk[0].addr[6] : k->peer[6];
 	int fd, lock, i, r = -1;
@@ -328,6 +420,33 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 		bts_fail(errno, "the key lock: %s", strerror(errno));
 		return -1;
 	}
+	/*
+	 * A pairing is over one kind of link, and the file has both kinds' keys: what the device has
+	 * for the other kind stays. Its file may be bluetoothd's, which ours will stand before.
+	 */
+	{
+		static const char *const le[] = { "LongTermKey", "PeripheralLongTermKey", "SlaveLongTermKey", "IdentityResolvingKey" };
+		const char *stores[2] = { key_dir, strcmp(key_dir, BLUEZ_KEYS) ? BLUEZ_KEYS : NULL };
+		char old[4096];
+		ssize_t n = 0;
+		int s;
+
+		for (s = 0; s < 2 && n <= 0; s++) {
+			if (!stores[s])
+				continue;
+			snprintf(path, sizeof(path), "%s/%s/%s/info", stores[s], adapter, peer);
+			fd = open(path, O_RDONLY | O_CLOEXEC);
+			if (fd < 0)
+				continue;
+			n = read(fd, old, sizeof(old) - 1);
+			close(fd);
+		}
+		old[n > 0 ? n : 0] = 0;
+		if (!k->has_lk)
+			p = carry(p, text + sizeof(text), old, "LinkKey");
+		for (i = 0; !k->n_ltk && i < 4; i++)
+			p = carry(p, text + sizeof(text), old, le[i]);
+	}
 	mkdir(key_dir, 0700);
 	snprintf(path, sizeof(path), "%s/%s", key_dir, adapter);
 	mkdir(path, 0700);
@@ -347,7 +466,74 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 	return r;
 }
 
-/* Remove a device's key file. 0 also when there was none. */
+/* The groups of a key file that hold keys. */
+static int key_group(const char *line)
+{
+	static const char *const groups[] = { "[LinkKey]", "[LongTermKey]", "[PeripheralLongTermKey]", "[SlaveLongTermKey]",
+					      "[IdentityResolvingKey]", "[LocalSignatureKey]", "[RemoteSignatureKey]" };
+	size_t i;
+
+	for (i = 0; i < sizeof(groups) / sizeof(groups[0]); i++)
+		if (!strncmp(line, groups[i], strlen(groups[i])))
+			return 1;
+	return 0;
+}
+
+/*
+ * Take the keys out of a device's file in bluetoothd's directory. The file has more than keys
+ * (the device's name, what it offers), which is bluetoothd's and stays. 0 also when there was no
+ * file or no key in it; -1 when the file could not be written.
+ */
+static int strip_keys(const char *adapter, const char *device)
+{
+	char text[8192], out[8192], path[PATH_LEN], tmp[PATH_LEN + 8], *o = out;
+	const char *q, *e;
+	int fd, in = 0, had = 0;
+	ssize_t n;
+
+	snprintf(path, sizeof(path), "%s/%s/%s/info", BLUEZ_KEYS, adapter, device);
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+	n = read(fd, text, sizeof(text));
+	close(fd);
+	if (n < 0 || n == (ssize_t)sizeof(text))
+		return -1;	/* larger than a device's file is: left alone */
+	text[n] = 0;
+	for (q = text; *q; q = *e ? e + 1 : e) {
+		for (e = q; *e && *e != '\n'; e++)
+			;
+		if (*q == '[') {
+			in = key_group(q);
+			had |= in;
+		}
+		if (!in) {
+			memcpy(o, q, (size_t)(e - q));
+			o += e - q;
+			*o++ = '\n';
+		}
+	}
+	if (!had)
+		return 0;
+	while (o - out >= 2 && o[-1] == '\n' && o[-2] == '\n')
+		o--;
+	snprintf(tmp, sizeof(tmp), "%s.btshare", path);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -1;
+	if (write(fd, out, (size_t)(o - out)) != o - out || rename(tmp, path) < 0) {
+		close(fd);
+		unlink(tmp);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+/*
+ * Remove a device's keys from the files: its file in the key directory, and the keys in its file
+ * in bluetoothd's directory, from where they would be loaded again. 0 also when there were none.
+ */
 int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device)
 {
 	char path[PATH_LEN];
@@ -363,6 +549,11 @@ int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, c
 		bts_fail(errno, "%s: %s", path, strerror(errno));
 	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, device);
 	rmdir(path);
+	if (r == 0 && strcmp(key_dir, BLUEZ_KEYS) && strip_keys(adapter, device) < 0) {
+		bts_fail(errno, "%s still has the keys of %s, in %s/%s/%s/info, which could not be written: %s", BLUEZ_KEYS, device,
+			 BLUEZ_KEYS, adapter, device, strerror(errno));
+		r = -1;
+	}
 	close(lock);
 	return r;
 }

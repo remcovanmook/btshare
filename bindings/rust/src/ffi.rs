@@ -96,6 +96,8 @@ pub struct bts_pairing {
     pub seconds: c_uint,
     pub allow: Option<unsafe extern "C" fn(*mut bts_item, *const bts_peer, *mut c_void) -> c_int>,
     pub paired: Option<unsafe extern "C" fn(*mut bts_item, *const bts_peer, c_int, *mut c_void)>,
+    pub discoverable: c_int,
+    pub store: Option<unsafe extern "C" fn(*mut bts_item, *const c_void, *mut c_void) -> c_int>,
 }
 
 #[repr(C)]
