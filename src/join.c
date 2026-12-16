@@ -367,7 +367,11 @@ struct bts *bts_join(const struct bts_config *c)
 		b->mgmt = fd;
 		b->helped = 1;
 	}
-	if (bts_dirs(b, c->run_dir ? c->run_dir : RUN_DIR, -1) < 0 || (!b->helped && refuse_foreign(b) < 0))
+	/* before anything is made or changed: is the adapter another program's that does not share? */
+	snprintf(b->run, sizeof(b->run), "%s/%s", c->run_dir ? c->run_dir : RUN_DIR, b->addr_s);
+	if (!b->helped && refuse_foreign(b) < 0)
+		goto fail;
+	if (bts_dirs(b, c->run_dir ? c->run_dir : RUN_DIR, -1) < 0)
 		goto fail;
 
 	snprintf(dir, sizeof(dir), "%s/member", b->run);

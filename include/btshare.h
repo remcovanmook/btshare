@@ -266,7 +266,9 @@ int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned 
  * kernel first. It returns 0 when the attempt has started, or -1 with errno and bts_why().
  *
  * The result comes later, from bts_dispatch(), to DONE: the channel's socket, or -1 with errno
- * and bts_why(). The socket is an ordinary kernel socket and the program's from then on. It does
+ * and bts_why(). When a pairing was asked for and it failed, errno is EACCES (the device did not
+ * let us pair) or EHOSTUNREACH (it did not answer); any other failure is the channel's, with the
+ * devices paired. The socket is an ordinary kernel socket and the program's from then on. It does
  * not block. Just after it has opened, a write can fail with EAGAIN although poll() says the
  * socket is writable: the other side has not yet said how much it will take. An LE connection
  * can take several seconds; an attempt is given up after 30.

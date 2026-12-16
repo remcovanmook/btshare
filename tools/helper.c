@@ -76,10 +76,11 @@ int main(int argc, char **argv)
 		fd = bts_sdp_socket(b.addr);
 		return fd >= 0 && bts_send_fd(3, fd, 0) == 0 ? 0 : 1;	/* taken: another program is the server */
 	}
-	if (bts_dirs(&b, RUN_DIR, (long)self.st_gid) < 0)
-		return fail("the directories");
+	snprintf(b.run, sizeof(b.run), "%s/%s", RUN_DIR, b.addr_s);
 	if (!strcmp(argv[1], "join") && bts_foreign(&b) == 1)
 		return 3;	/* bluetoothd's adapter, or another program's that does not share: not ours to change */
+	if (bts_dirs(&b, RUN_DIR, (long)self.st_gid) < 0)
+		return fail("the directories");
 	if (!strcmp(argv[1], "store") || !strcmp(argv[1], "forget")) {
 		struct bts_newkeys k;
 		uint8_t device[6];
