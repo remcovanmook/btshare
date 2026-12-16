@@ -44,7 +44,7 @@ struct bts_pair {
 	/* a pairing that this program started */
 	int out_on, out_status, out_tries;	/* out_status -1: no answer yet */
 	uint8_t out_peer[7];
-	long out_due;
+	int64_t out_due;
 	void (*out_done)(struct bts *b, void *ctx, int status);
 	void *out_ctx;
 };
@@ -330,11 +330,11 @@ static void tell(struct bts *b, const uint8_t addr[7], int ok)
 	it->paired(it, &peer, ok, it->user);
 }
 
-long bts_pair_due(struct bts *b)
+int64_t bts_pair_due(struct bts *b)
 {
 	struct bts_pair *pr = b->pair;
 	struct bts_item *it = window(b);
-	long due = pr && pr->out_on && pr->out_status < 0 ? pr->out_due : 0;
+	int64_t due = pr && pr->out_on && pr->out_status < 0 ? pr->out_due : 0;
 
 	if (it && it->until > 1 && (!due || it->until < due))
 		due = it->until;
@@ -345,7 +345,7 @@ void bts_pair_work(struct bts *b)
 {
 	struct bts_pair *pr = b->pair;
 	struct bts_item *it;
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 	int i;
 
 	if (!pr || !pr->users)
@@ -476,7 +476,7 @@ struct bts_item *bts_pairing_add(struct bts *b, const struct bts_pairing *p)
 	it->b = b;
 	it->kind = BTS_PAIRING;
 	it->claim = -1;
-	it->until = p->seconds ? bts_now_ms() + (long)p->seconds * 1000 : 1;	/* 1: open, with no end */
+	it->until = p->seconds ? bts_now_ms() + (int64_t)p->seconds * 1000 : 1;	/* 1: open, with no end */
 	it->allow = p->allow;
 	it->paired = p->paired;
 	it->store = p->store;

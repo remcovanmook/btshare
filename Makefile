@@ -47,8 +47,9 @@ btshare-helper: tools/helper.c libbtshare.a
 obj/test_%: tests/test_%.c libbtshare.a
 	$(CC) $(ALL) $(LDFLAGS) -o $@ $< libbtshare.a
 
-check: obj/test_claim obj/test_keys obj/test_advert obj/test_scan
+check: obj/test_claim obj/test_dirs obj/test_keys obj/test_advert obj/test_scan
 	obj/test_claim
+	obj/test_dirs
 	obj/test_keys
 	obj/test_advert
 	obj/test_scan

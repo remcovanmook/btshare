@@ -88,6 +88,8 @@ int main(void)
 		memcpy(nk.lk.addr, nk.peer, 7);
 		nk.lk.type = 7;
 		CHECK("a classic key is stored for a device that had an LE key", bts_keys_store(run, ours, "AA:AA:AA:AA:AA:AA", &nk) == 0);
+		snprintf(cmd, sizeof(cmd), "%s/AA:AA:AA:AA:AA:AA/22:22:22:22:22:22/info.new", ours);
+		CHECK("written under another name first, which is gone", access(cmd, F_OK) < 0);
 		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "22:22:22:22:22:22");
 		CHECK("it has both now: the LE key was kept", (k & BTS_KEY_PRESENT) && (k & BTS_KEY_SC) && (k >> 16 & BTS_KEY_PRESENT) && (k >> 16 & BTS_KEY_AUTH));
 		memcpy(nk.peer, "\x55\x55\x55\x55\x55\x55\x00", 7);
@@ -128,6 +130,21 @@ int main(void)
 		snprintf(cmd, sizeof(cmd), "rm -rf %s", run);
 		if (system(cmd))
 			return 1;
+	}
+	/* bluetoothd's files have more than keys, and the keys may come after it */
+	{
+		static char big[20000];
+		size_t fill;
+		int at;
+
+		for (fill = 6000; fill <= 17000; fill += 11000) {
+			at = sprintf(big, "[General]\nName=");
+			memset(big + at, 'x', fill);
+			strcpy(big + at + fill, "\n\n[LinkKey]\nKey=" KEY "\nType=4\nPINLength=0\n");
+			put(ours, fill == 6000 ? "77:77:77:77:77:77" : "88:88:88:88:88:88", big);
+		}
+		CHECK("a key 6000 bytes into a file is found", bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "77:77:77:77:77:77") & BTS_KEY_PRESENT);
+		CHECK("a file larger than a device's file is, is not read in part", !bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "88:88:88:88:88:88"));
 	}
 	snprintf(cmd, sizeof(cmd), "rm -rf %s %s", ours, theirs);
 	if (system(cmd))

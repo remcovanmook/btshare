@@ -575,7 +575,7 @@ static int cmd_gattc(int argc, char **argv)
 	struct bts_gatt_target t = { .address = argv[4], .connected = gattc_connected, .disconnected = gattc_gone, .notified = gattc_notified };
 	struct pollfd p[2];
 	struct bts *b;
-	long end = 0;
+	time_t end = 0;
 	int i;
 
 	for (i = 5; i < argc; i++) {

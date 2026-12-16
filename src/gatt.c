@@ -91,7 +91,7 @@ struct g_conn {
 	uint32_t wait_id;
 	uint8_t wait_op;
 	uint16_t wait_h, wait_off;
-	long wait_until;
+	int64_t wait_until;
 	/* a write that comes in parts (Prepare Write), until the device says to carry it out */
 	uint16_t prep_h, prep_len;
 	uint8_t prep[512];
@@ -118,7 +118,7 @@ struct bts_gattd {
 	unsigned seq;
 	int peer_lfd, holders[G_HOLDERS];	/* our peer socket, and the holders connected to it */
 	int claim, att_lfd;	/* the holder's claim and listener; -1: another program holds */
-	long try_at, look_at;
+	int64_t try_at, look_at;
 	struct g_conn conns[G_CONNS];
 	struct g_link links[G_LINKS];
 	struct g_svc svcs[G_SVCS];
@@ -232,7 +232,7 @@ static int load_table(struct bts *b)
 			bts_claim_bury(path, fd);
 			continue;
 		}
-		fd = open(path, O_RDONLY | O_CLOEXEC);
+		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 		if (fd < 0)
 			continue;
 		memset(s, 0, sizeof(*s));
@@ -1075,7 +1075,7 @@ static void restore(struct bts *b, struct g_conn *c)
 
 static void resign(struct bts *b, int hand_over);
 
-static void holder_work(struct bts *b, long now)
+static void holder_work(struct bts *b, int64_t now)
 {
 	struct bts_gattd *g = b->gatt;
 	int i, fd;
@@ -1310,10 +1310,10 @@ static void owner_work(struct bts *b)
 
 /* ---- from bts_dispatch() ---- */
 
-long bts_gatt_due(struct bts *b)
+int64_t bts_gatt_due(struct bts *b)
 {
 	struct bts_gattd *g = b->gatt;
-	long due = 0;
+	int64_t due = 0;
 	int i;
 
 	if (!g)
@@ -1330,7 +1330,7 @@ long bts_gatt_due(struct bts *b)
 void bts_gatt_work(struct bts *b)
 {
 	struct bts_gattd *g = b->gatt;
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 
 	if (!g)
 		return;

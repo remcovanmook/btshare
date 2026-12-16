@@ -172,7 +172,7 @@ struct bts {
 	unsigned report_seq;	/* counts the reports given out: an item gets each once */
 	unsigned generation;	/* counts the changes to the list of items */
 	int discovering;	/* a round of asking is under way, ours or another program's */
-	long discover_due;	/* when to try a round again */
+	int64_t discover_due;	/* when to try a round again */
 	struct bts_pair *pair;		/* pairing.c */
 	struct bts_sdp *sdp;		/* sdp.c */
 	struct bts_gattd *gatt;		/* gatt.c */
@@ -199,9 +199,9 @@ struct bts_item {
 	unsigned data_len, scan_rsp_len, min_ms, max_ms;
 	uint32_t flags;
 	int asked, tries, again;	/* waiting for the adapter's answer; refusals in a row; add it again */
-	long due;		/* when to look at it again, 0: no need */
+	int64_t due;		/* when to look at it again, 0: no need */
 	/* a pairing window */
-	long until;
+	int64_t until;
 	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
 	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
 	int discoverable;
@@ -226,7 +226,7 @@ struct bts_item {
 	struct {
 		uint8_t addr[7];
 		uint32_t hash[2];	/* of the two forms of its data last reported */
-		long at;	/* 0: free */
+		int64_t at;	/* 0: free */
 	} seen[32];
 };
 
@@ -281,7 +281,7 @@ static inline void bts_listen_work(struct bts *b) { (void)b; }
 #endif
 void bts_connect_work(struct bts *b);
 void bts_connect_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
-long bts_connect_due(struct bts *b);
+int64_t bts_connect_due(struct bts *b);
 void bts_connect_drop(struct bts *b);
 
 /* gatt.c */
@@ -289,24 +289,24 @@ void bts_connect_drop(struct bts *b);
 struct bts_item *bts_gatt_add(struct bts *b, const struct bts_gatt *g);
 void bts_gatt_remove(struct bts_item *item);
 void bts_gatt_work(struct bts *b);
-long bts_gatt_due(struct bts *b);
+int64_t bts_gatt_due(struct bts *b);
 void bts_gatt_drop(struct bts *b);
 #else
 static inline struct bts_item *bts_gatt_add(struct bts *b, const struct bts_gatt *g) { (void)b; (void)g; errno = ENOSYS; return NULL; }
 static inline void bts_gatt_remove(struct bts_item *item) { (void)item; }
 static inline void bts_gatt_work(struct bts *b) { (void)b; }
-static inline long bts_gatt_due(struct bts *b) { (void)b; return 0; }
+static inline int64_t bts_gatt_due(struct bts *b) { (void)b; return 0; }
 static inline void bts_gatt_drop(struct bts *b) { (void)b; }
 #endif
 
 /* gattc.c */
 #ifndef BTS_NO_GATT_CLIENT
 void bts_gattc_work(struct bts *b);
-long bts_gattc_due(struct bts *b);
+int64_t bts_gattc_due(struct bts *b);
 void bts_gattc_drop(struct bts *b);
 #else
 static inline void bts_gattc_work(struct bts *b) { (void)b; }
-static inline long bts_gattc_due(struct bts *b) { (void)b; return 0; }
+static inline int64_t bts_gattc_due(struct bts *b) { (void)b; return 0; }
 static inline void bts_gattc_drop(struct bts *b) { (void)b; }
 #endif
 
@@ -316,11 +316,11 @@ int bts_sdp_publish(struct bts *b, const uint8_t *uuid, unsigned uuid_len, unsig
 void bts_sdp_unpublish(struct bts *b, const char *file, int fd);
 int bts_sdp_socket(const uint8_t addr[6]);
 void bts_sdp_work(struct bts *b);
-long bts_sdp_due(struct bts *b);
+int64_t bts_sdp_due(struct bts *b);
 void bts_sdp_drop(struct bts *b);
 #else
 static inline void bts_sdp_work(struct bts *b) { (void)b; }
-static inline long bts_sdp_due(struct bts *b) { (void)b; return 0; }
+static inline int64_t bts_sdp_due(struct bts *b) { (void)b; return 0; }
 static inline void bts_sdp_drop(struct bts *b) { (void)b; }
 #endif
 
@@ -333,7 +333,7 @@ void bts_scan_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
 void bts_scan_deliver(struct bts *b);
 void bts_scan_work(struct bts *b);
 void bts_scan_again(struct bts *b, int adapter_is_new);
-long bts_scan_due(struct bts *b);
+int64_t bts_scan_due(struct bts *b);
 int bts_ad_match(const uint8_t *data, size_t len, unsigned type, const uint8_t *value, size_t value_len);
 #else
 static inline struct bts_item *bts_scan_add(struct bts *b, const struct bts_scan *s) { (void)b; (void)s; errno = ENOSYS; return NULL; }
@@ -342,14 +342,14 @@ static inline void bts_scan_event(struct bts *b, unsigned ev, const uint8_t *p, 
 static inline void bts_scan_deliver(struct bts *b) { (void)b; }
 static inline void bts_scan_work(struct bts *b) { (void)b; }
 static inline void bts_scan_again(struct bts *b, int adapter_is_new) { (void)b; (void)adapter_is_new; }
-static inline long bts_scan_due(struct bts *b) { (void)b; return 0; }
+static inline int64_t bts_scan_due(struct bts *b) { (void)b; return 0; }
 #endif
 
 /* item.c */
 void bts_arm(struct bts *b);
 
 /* mgmt.c */
-long bts_now_ms(void);
+int64_t bts_now_ms(void);
 int bts_mgmt_read_one(struct bts *b);
 int bts_mgmt_open(void);
 int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, size_t len,
@@ -380,7 +380,7 @@ struct bts_item *bts_pairing_add(struct bts *b, const struct bts_pairing *p);
 void bts_pairing_remove(struct bts_item *item);
 void bts_pair_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
 void bts_pair_work(struct bts *b);
-long bts_pair_due(struct bts *b);
+int64_t bts_pair_due(struct bts *b);
 int bts_pair_start(struct bts *b, const uint8_t peer[6], int type, void (*done)(struct bts *b, void *ctx, int status), void *ctx);
 void bts_pair_cancel(struct bts *b, void *ctx);
 void bts_pair_drop(struct bts *b);
@@ -390,7 +390,7 @@ static inline struct bts_item *bts_pairing_add(struct bts *b, const struct bts_p
 static inline void bts_pairing_remove(struct bts_item *item) { (void)item; }
 static inline void bts_pair_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n) { (void)b; (void)ev; (void)p; (void)n; }
 static inline void bts_pair_work(struct bts *b) { (void)b; }
-static inline long bts_pair_due(struct bts *b) { (void)b; return 0; }
+static inline int64_t bts_pair_due(struct bts *b) { (void)b; return 0; }
 static inline int bts_pair_start(struct bts *b, const uint8_t peer[6], int type, void (*done)(struct bts *b, void *ctx, int status), void *ctx)
 { (void)b; (void)peer; (void)type; (void)done; (void)ctx; errno = ENOSYS; return -1; }
 static inline void bts_pair_cancel(struct bts *b, void *ctx) { (void)b; (void)ctx; }

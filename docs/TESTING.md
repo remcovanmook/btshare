@@ -115,6 +115,19 @@ With the helper installed setuid root for the test user's group:
 - the user's program advertised and was heard, and came back after a device had connected
 - a root program advertised beside it and was killed; the user's next join removed its claim and its advertisement
 
+After the helper's directories and its watching socket were made safe against a member of the group, on the same ROCK 5B+ with the helper setuid root for the group `bluetooth`:
+
+- a user in the group joined and advertised; `/run/btshare` belonged to root with mode 0755, and the adapter's directory and those in it to root and the group with mode 2775
+- the user could not move the adapter's directory aside, and could not make a link in `/run/btshare`
+- the user put a link to a file in `/etc` in place of the helper's lock file: the next join was refused and said why, and the file in `/etc` was not made
+- the user's program connected to the GATT server of `btconsole serve` on the other adapter and read its characteristics
+
+The filter on the watching socket was tested on an x86-64 machine with kernel 7.0 and a CSR adapter, as root. Three commands were sent to the adapter: Read Local Name, LE Rand and LE Set Advertising Parameters. A socket made as before delivered all three and their answers. The socket with the filter delivered only the advertising command and its answer, and taking the filter off was refused.
+
+`make check` covers the directories with a link in a directory's place. Its part for the helper's case, with a group, runs only as root, so CI skips it; it was run as root by hand.
+
+Not tested: the clock after 24 days on a machine where `long` is 32 bits, and two adapters in two threads.
+
 ## The GATT client
 
 With the `btshare` tool, against the `btconsole serve` on the second adapter, whose GATT server has four services:

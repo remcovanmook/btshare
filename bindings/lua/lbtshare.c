@@ -86,12 +86,12 @@ static int fail(lua_State *L)
 	return 3;
 }
 
-static long now_ms(void)
+static int64_t now_ms(void)
 {
 	struct timespec t;
 
 	clock_gettime(CLOCK_MONOTONIC, &t);
-	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 /* The field NAME of the table at 1 as a function in the registry, or LUA_NOREF. */
@@ -1128,7 +1128,7 @@ static int l_run(lua_State *L)
 {
 	struct adapter *a = adapter_at(L);
 	lua_Number secs = luaL_optnumber(L, 2, -1);
-	long end = secs < 0 ? 0 : now_ms() + (long)(secs * 1000), left;
+	int64_t end = secs < 0 ? 0 : now_ms() + (int64_t)(secs * 1000), left;
 	int until = lua_isfunction(L, 3);
 
 	for (;;) {

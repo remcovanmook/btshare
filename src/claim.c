@@ -32,7 +32,7 @@
 int bts_claim_dead(const char *path)
 {
 	struct stat a, c;
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);	/* a link is no claim */
 
 	if (fd < 0)
 		return -1;
@@ -42,7 +42,7 @@ int bts_claim_dead(const char *path)
 		return -1;
 	}
 	/* it may have been buried, and made again by a new owner, since the open() */
-	if (fstat(fd, &a) < 0 || stat(path, &c) < 0 || a.st_ino != c.st_ino || a.st_dev != c.st_dev) {
+	if (fstat(fd, &a) < 0 || lstat(path, &c) < 0 || a.st_ino != c.st_ino || a.st_dev != c.st_dev) {
 		close(fd);
 		errno = ENOENT;
 		return -1;
@@ -59,7 +59,7 @@ void bts_claim_bury(const char *path, int fd)
 /* For a status tool: 1 if the claim's owner runs, 0 if it has gone. Nothing is removed. */
 int bts_claim_alive(const char *path)
 {
-	int fd = open(path, O_RDONLY | O_CLOEXEC), alive;
+	int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC), alive;
 
 	if (fd < 0)
 		return 0;
