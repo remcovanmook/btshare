@@ -197,7 +197,7 @@ struct bts_attempt {
 	enum bts_security security;
 	void (*done)(struct bts *b, int fd, void *user);
 	void *user;
-	int tries;
+	int tries, pair, pairing;	/* pairing: the pairing is under way, no socket yet */
 	long started, linked;	/* linked: since when a link to the device is known to be up; 0: not known */
 };
 
@@ -259,6 +259,22 @@ static int linked_now(struct bts *b, const uint8_t peer[6])
 	return 0;
 }
 
+/* The pairing before a connection has ended: now the connection, or the failure. */
+static void paired(struct bts *b, void *ctx, int status)
+{
+	struct bts_attempt *at = ctx;
+
+	at->pairing = 0;
+	at->started = bts_now_ms();
+	at->linked = at->started;	/* the pairing made the link */
+	if (status == 0 && attempt_start(b, at) == 0)
+		return;
+	if (status)
+		bts_fail(status == 0x05 || status == 0x0b ? EACCES : status < 0 ? ETIMEDOUT : EIO,
+			 status < 0 ? "%s did not answer the pairing" : "%s did not let us pair (is it in pairing mode?)", at->address);
+	at->pair = -1;	/* over, with the reason in bts_why(): bts_connect_work() reports it */
+}
+
 int bts_connect(struct bts *b, const struct bts_target *t)
 {
 	struct bts_attempt *at;
@@ -290,8 +306,22 @@ int bts_connect(struct bts *b, const struct bts_target *t)
 	at->done = t->done;
 	at->user = t->user;
 	at->started = bts_now_ms();
+	at->fd = -1;
+	at->pair = t->pair;
 	/* another program may have loaded a list without a key that has been stored since */
-	if (bts_load_keys(b) < 0 || (at->linked = linked_now(b, at->peer) ? at->started : 0, attempt_start(b, at)) < 0) {
+	if (bts_load_keys(b) < 0) {
+		free(at);
+		return -1;
+	}
+	if (at->pair) {		/* first the pairing; the kernel says at once when the devices are paired already */
+		int type = at->transport == BTS_RFCOMM ? BDADDR_BREDR : at->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC;
+
+		if (bts_pair_start(b, at->peer, type, paired, at) < 0) {
+			free(at);
+			return -1;
+		}
+		at->pairing = 1;
+	} else if ((at->linked = linked_now(b, at->peer) ? at->started : 0, attempt_start(b, at)) < 0) {
 		free(at);
 		return -1;
 	}
@@ -317,7 +347,9 @@ long bts_connect_due(struct bts *b)
 	long first = 0, due;
 
 	for (at = b->attempts; at; at = at->next) {
-		due = at->linked && at->tries + 1 < TRIES ? at->linked + ANSWER_MS : at->started + GIVE_UP_MS;
+		if (at->pairing)
+			continue;
+		due = at->pair < 0 ? bts_now_ms() : at->linked && at->tries + 1 < TRIES ? at->linked + ANSWER_MS : at->started + GIVE_UP_MS;
 		if (!first || due < first)
 			first = due;
 	}
@@ -353,10 +385,14 @@ void bts_connect_work(struct bts *b)
 again:
 	for (link = &b->attempts; (at = *link); link = &at->next) {
 		struct pollfd p = { .fd = at->fd, .events = POLLOUT };
-		int fd = -1, e = 0, over = 0;
+		int fd = -1, e = 0, over = 0, said = 0;
 		socklen_t len = sizeof(e);
 
-		if (poll(&p, 1, 0) > 0) {
+		if (at->pairing)
+			continue;
+		if (at->pair < 0) {	/* the pairing failed, and said why */
+			over = said = 1;
+		} else if (poll(&p, 1, 0) > 0) {
 			if (getsockopt(at->fd, SOL_SOCKET, SO_ERROR, &e, &len) < 0)
 				e = errno;
 			over = 1;
@@ -382,7 +418,7 @@ again:
 			continue;
 		*link = at->next;
 		attempt_close(b, at);
-		if (fd < 0)
+		if (fd < 0 && !said)
 			explain(at->address, e);
 		at->done(b, fd, at->user);	/* it may connect again, or leave */
 		free(at);
@@ -397,6 +433,8 @@ void bts_connect_drop(struct bts *b)
 
 	while ((at = b->attempts)) {
 		b->attempts = at->next;
+		if (at->pairing)
+			bts_pair_cancel(b, at);
 		attempt_close(b, at);
 		free(at);
 	}

@@ -11,8 +11,13 @@
  *   btshare listen NAME ADAPTER l2cap|rfcomm [NUMBER]
  *                                 join, listen, and send back what each connection sends;
  *                                 over LE with a connectable advertisement "share-NAME"
- *   btshare connect NAME ADAPTER ADDRESS l2cap|rfcomm|gatt NUMBER [encrypted] [random]
+ *   btshare connect NAME ADAPTER ADDRESS l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]
  *                                 join, connect, and pass lines between the terminal and the channel
+ *   btshare pairing NAME ADAPTER [SECONDS]
+ *                                 join, and let devices pair with this machine, with a
+ *                                 connectable advertisement "share-NAME"
+ *   btshare forget NAME ADAPTER ADDRESS
+ *                                 remove the pairing with a device
  *   btshare status                who has joined which adapter, and what they have claimed
  */
 #define _GNU_SOURCE
@@ -261,14 +266,81 @@ static void accepted(struct bts_item *item, int fd, const struct bts_peer *peer,
 	conns[2 + n_conns++] = (struct pollfd){ .fd = fd, .events = POLLIN };
 }
 
-static int cmd_listen(const char *name, const char *adapter, const char *transport, const char *number)
+static void was_paired(struct bts_item *item, const struct bts_peer *peer, int ok, void *user)
+{
+	(void)item;
+	(void)user;
+	printf("%s %s\n", peer->address, ok ? "has paired" : "failed to pair");
+	fflush(stdout);
+}
+
+static void share_advert(struct bts *b, const char *name)
+{
+	uint8_t ad[31];
+	char local[40];
+	struct bts_spec adv = { .kind = BTS_ADVERT, .advert = { .data = ad, .connectable = 1, .discoverable = 1,
+				.min_ms = 100, .max_ms = 150 } };
+	size_t n = (size_t)snprintf(local, sizeof(local), "share-%.19s", name);
+
+	ad[0] = (uint8_t)(n + 1);
+	ad[1] = 0x09;
+	memcpy(ad + 2, local, n);
+	adv.advert.data_len = (unsigned)n + 2;
+	if (!bts_add(b, &adv))
+		fprintf(stderr, "btshare: no advertisement: %s\n", bts_why());
+}
+
+static int cmd_pairing(const char *name, const char *adapter, const char *seconds)
+{
+	struct bts *b = joined(name, adapter);
+	struct bts_spec spec = { .kind = BTS_PAIRING, .notice = scan_notice,
+				 .pairing = { .seconds = seconds ? (unsigned)strtoul(seconds, NULL, 0) : 0, .paired = was_paired } };
+	struct pollfd p[2];
+	struct bts_item *w;
+
+	if (!b)
+		return 1;
+	w = bts_add(b, &spec);
+	if (!w) {
+		fprintf(stderr, "btshare: %s\n", bts_why());
+		bts_leave(b);
+		return 1;
+	}
+	printf("devices can pair now\n");
+	fflush(stdout);
+	share_advert(b, name);
+	p[0] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
+	p[1] = (struct pollfd){ .fd = stop_fd(), .events = POLLIN };
+	while (poll(p, 2, -1) >= 0 && !p[1].revents && bts_state(w) != BTS_ITEM_DOWN)
+		if (p[0].revents && bts_dispatch(b) < 0)
+			break;
+	bts_leave(b);
+	printf("the window is closed\n");
+	return 0;
+}
+
+static int cmd_forget(const char *name, const char *adapter, const char *address)
+{
+	struct bts *b = joined(name, adapter);
+	int r;
+
+	if (!b)
+		return 1;
+	r = bts_forget(b, address);
+	if (r < 0)
+		fprintf(stderr, "btshare: %s\n", bts_why());
+	bts_leave(b);
+	return r < 0;
+}
+
+static int cmd_listen(const char *name, const char *adapter, const char *transport, const char *number, int encrypted)
 {
 	struct bts *b = joined(name, adapter);
 	struct bts_spec spec = { .kind = BTS_LISTEN, .listen = { .transport = transport_of(transport),
-				 .number = number ? (unsigned)strtoul(number, NULL, 0) : 0, .accepted = accepted } };
+				 .number = number ? (unsigned)strtoul(number, NULL, 0) : 0, .accepted = accepted,
+				 .security = encrypted ? BTS_SEC_ENCRYPTED : BTS_SEC_NONE } };
 	struct bts_item *l;
-	char local[40], buf[512];
-	uint8_t ad[31];
+	char buf[512];
 	int i;
 
 	if (!b)
@@ -281,18 +353,8 @@ static int cmd_listen(const char *name, const char *adapter, const char *transpo
 	}
 	printf("listening on %s %s%#x\n", transport, spec.listen.transport == BTS_L2CAP ? "PSM " : "channel ", bts_number(l));
 	fflush(stdout);
-	if (spec.listen.transport == BTS_L2CAP) {	/* so that a device can connect at all */
-		struct bts_spec adv = { .kind = BTS_ADVERT, .advert = { .data = ad, .connectable = 1, .discoverable = 1,
-					.min_ms = 100, .max_ms = 150 } };
-		size_t n = (size_t)snprintf(local, sizeof(local), "share-%.19s", name);
-
-		ad[0] = (uint8_t)(n + 1);
-		ad[1] = 0x09;
-		memcpy(ad + 2, local, n);
-		adv.advert.data_len = (unsigned)n + 2;
-		if (!bts_add(b, &adv))
-			fprintf(stderr, "btshare: no advertisement: %s\n", bts_why());
-	}
+	if (spec.listen.transport == BTS_L2CAP)	/* so that a device can connect at all */
+		share_advert(b, name);
 	conns[0] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
 	conns[1] = (struct pollfd){ .fd = stop_fd(), .events = POLLIN };
 	while (poll(conns, (nfds_t)(2 + n_conns), -1) >= 0 && !conns[1].revents) {
@@ -364,6 +426,8 @@ static int cmd_connect(int argc, char **argv)
 	for (i = 7; i < argc; i++) {
 		if (!strcmp(argv[i], "encrypted"))
 			t.security = BTS_SEC_ENCRYPTED;
+		else if (!strcmp(argv[i], "pair"))
+			t.pair = 1;
 		else if (!strcmp(argv[i], "random"))
 			t.random = 1;
 		else
@@ -424,8 +488,15 @@ static int cmd_connect(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
-	if ((argc == 5 || argc == 6) && !strcmp(argv[1], "listen") && (transport_of(argv[4]) == BTS_L2CAP || transport_of(argv[4]) == BTS_RFCOMM))
-		return cmd_listen(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
+	if (argc >= 5 && argc <= 7 && !strcmp(argv[1], "listen") && (transport_of(argv[4]) == BTS_L2CAP || transport_of(argv[4]) == BTS_RFCOMM)) {
+		int enc = !strcmp(argv[argc - 1], "encrypted");
+
+		return cmd_listen(argv[2], argv[3], argv[4], argc - enc == 6 ? argv[5] : NULL, enc);
+	}
+	if ((argc == 4 || argc == 5) && !strcmp(argv[1], "pairing"))
+		return cmd_pairing(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+	if (argc == 5 && !strcmp(argv[1], "forget"))
+		return cmd_forget(argv[2], argv[3], argv[4]);
 	if (argc >= 7 && !strcmp(argv[1], "connect") && transport_of(argv[5])) {
 		int r = cmd_connect(argc, argv);
 
@@ -449,8 +520,10 @@ int main(int argc, char **argv)
 usage:
 	fprintf(stderr, "usage: btshare join NAME [hciN | ADDRESS]\n"
 			"       btshare scan NAME hciN|ADDRESS [active] [UUID128]\n"
-			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER]\n"
-			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [random]\n"
+			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER] [encrypted]\n"
+			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]\n"
+			"       btshare pairing NAME hciN|ADDRESS [SECONDS]\n"
+			"       btshare forget NAME hciN|ADDRESS DEVICE\n"
 			"       btshare advertise NAME hciN|ADDRESS LOCALNAME [connectable]\n"
 			"       btshare status\n");
 	return 2;

@@ -63,7 +63,14 @@ struct sockaddr_rc {
 #define OP_READ_INFO		0x0004
 #define OP_SET_POWERED		0x0005
 #define OP_SET_CONNECTABLE	0x0007
+#define OP_SET_BONDABLE		0x0009
 #define OP_SET_SSP		0x000b
+#define OP_SET_IO_CAPABILITY	0x0018
+#define OP_PAIR_DEVICE		0x0019
+#define OP_CANCEL_PAIR_DEVICE	0x001a
+#define OP_UNPAIR_DEVICE	0x001b
+#define OP_USER_CONFIRM_REPLY	0x001c
+#define OP_USER_CONFIRM_NEG	0x001d
 #define OP_SET_LE		0x000d
 #define OP_LOAD_LINK_KEYS	0x0012
 #define OP_GET_CONNECTIONS	0x0015
@@ -84,7 +91,12 @@ struct sockaddr_rc {
 #define EV_INDEX_ADDED		0x0004
 #define EV_INDEX_REMOVED	0x0005
 #define EV_NEW_SETTINGS		0x0006
+#define EV_NEW_LINK_KEY		0x0009
+#define EV_NEW_LTK		0x000a
 #define EV_DEVICE_CONNECTED	0x000b
+#define EV_USER_CONFIRM_REQUEST	0x000f
+#define EV_AUTH_FAILED		0x0011
+#define EV_NEW_IRK		0x0018
 #define EV_DEVICE_DISCONNECTED	0x000c
 #define EV_DEVICE_FOUND		0x0012
 #define EV_DISCOVERING		0x0013
@@ -93,6 +105,7 @@ struct sockaddr_rc {
 
 #define SET_POWERED		(1u << 0)
 #define SET_CONNECTABLE		(1u << 1)
+#define SET_BONDABLE		(1u << 4)
 #define SET_BREDR		(1u << 7)
 #define SET_SSP			(1u << 6)
 #define SET_LE			(1u << 9)
@@ -106,6 +119,20 @@ struct sockaddr_rc {
 #ifndef BTS_HELPER
 #define BTS_HELPER		"/usr/libexec/btshare-helper"
 #endif
+
+/* The kernel's key records (include/net/bluetooth/mgmt.h); addr: 6 bytes and the address type. */
+struct link_key { uint8_t addr[7], type, val[16], pin_len; } __attribute__((packed));
+struct ltk { uint8_t addr[7], type, central, enc_size; uint16_t ediv; uint64_t rand; uint8_t val[16]; } __attribute__((packed));
+struct irk { uint8_t addr[7], val[16]; } __attribute__((packed));
+
+/* The keys of one pairing, as the kernel announced them. */
+struct bts_newkeys {
+	uint8_t peer[7];	/* the device, as it was addressed */
+	uint8_t has_lk, n_ltk, has_irk;
+	struct link_key lk;
+	struct ltk ltk[2];
+	struct irk irk;
+} __attribute__((packed));
 
 #define NAME_MAX_LEN		32
 #define DIR_LEN			160
@@ -138,6 +165,7 @@ struct bts {
 	unsigned generation;	/* counts the changes to the list of items */
 	int discovering;	/* a round of asking is under way, ours or another program's */
 	long discover_due;	/* when to try a round again */
+	struct bts_pair *pair;		/* pairing.c */
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
@@ -156,6 +184,10 @@ struct bts_item {
 	uint32_t flags;
 	int asked, tries, again;	/* waiting for the adapter's answer; refusals in a row; add it again */
 	long due;		/* when to look at it again, 0: no need */
+	/* a pairing window */
+	long until;
+	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
+	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
 	/* a listener */
 	int fd;
 	enum bts_transport transport;
@@ -234,6 +266,8 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 
 /* keys.c */
 int bts_keys_load(struct bts *b);
+int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k);
+int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device);
 int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4]);
 
 /* addr.c */
@@ -241,8 +275,19 @@ void bts_addr_str(char out[18], const uint8_t addr[6]);
 int bts_addr_parse(const char *s, uint8_t addr[6]);
 int bts_hex(char c);
 
+/* pairing.c */
+struct bts_item *bts_pairing_add(struct bts *b, const struct bts_pairing *p);
+void bts_pairing_remove(struct bts_item *item);
+void bts_pair_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+void bts_pair_work(struct bts *b);
+long bts_pair_due(struct bts *b);
+int bts_pair_start(struct bts *b, const uint8_t peer[6], int type, void (*done)(struct bts *b, void *ctx, int status), void *ctx);
+void bts_pair_cancel(struct bts *b, void *ctx);
+void bts_pair_drop(struct bts *b);
+
 /* helper.c */
 int bts_helper(const char *action, int index, int *count);
+int bts_helper_msg(const char *action, int index, const char *arg, const void *msg, size_t len);
 int bts_send_fd(int to, int fd, int count);
 
 /* join.c */

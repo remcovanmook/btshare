@@ -93,6 +93,9 @@ void bts_arm(struct bts *b)
 
 	if (due && (!first || due < first))
 		first = due;
+	due = bts_pair_due(b);
+	if (due && (!first || due < first))
+		first = due;
 
 	for (it = b->items; it; it = it->next)
 		if (it->due && (!first || it->due < first))
@@ -448,6 +451,8 @@ struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec)
 		it = bts_scan_add(b, &spec->scan);
 	else if (spec && spec->kind == BTS_LISTEN)
 		it = bts_listen_add(b, &spec->listen);
+	else if (spec && spec->kind == BTS_PAIRING)
+		it = bts_pairing_add(b, &spec->pairing);
 	else
 		bts_fail(EINVAL, "no such kind of thing to add");
 	if (it) {
@@ -474,6 +479,8 @@ void bts_remove(struct bts_item *it)
 		bts_scan_remove(it);
 	else if (it->kind == BTS_LISTEN)
 		bts_listen_remove(it);
+	else if (it->kind == BTS_PAIRING)
+		bts_pairing_remove(it);
 	bts_arm(it->b);
 	free(it);
 }

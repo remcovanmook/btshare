@@ -91,3 +91,43 @@ int bts_helper(const char *action, int index, int *count)
 		*count = n;
 	return fd;
 }
+
+/*
+ * Run the helper for an ACTION that passes no socket: "store" (MSG: a struct bts_newkeys) or
+ * "forget" (ARG: the device's address). 0, or -1 with bts_why().
+ */
+int bts_helper_msg(const char *action, int index, const char *arg, const void *msg, size_t len)
+{
+	const char *path = getenv("BTSHARE_HELPER") ? getenv("BTSHARE_HELPER") : BTS_HELPER;
+	int sv[2], status, r = -1;
+	char num[12];
+	pid_t pid;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) < 0)
+		return -1;
+	snprintf(num, sizeof(num), "%d", index);
+	pid = fork();
+	if (pid < 0) {
+		close(sv[0]);
+		close(sv[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		if (sv[1] == 3)
+			fcntl(3, F_SETFD, 0);
+		else if (dup2(sv[1], 3) < 0)
+			_exit(126);
+		execl(path, "btshare-helper", action, num, arg, (char *)NULL);
+		_exit(127);
+	}
+	close(sv[1]);
+	if (!msg || send(sv[0], msg, len, MSG_NOSIGNAL) == (ssize_t)len)
+		if (recv(sv[0], &r, sizeof(r), 0) != (ssize_t)sizeof(r))
+			r = -1;
+	close(sv[0]);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	if (r != 0)
+		bts_fail(EPERM, "%s could not %s", path, !strcmp(action, "store") ? "store the keys" : "remove the keys");
+	return r == 0 ? 0 : -1;
+}

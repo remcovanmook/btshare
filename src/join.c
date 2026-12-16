@@ -355,6 +355,7 @@ void bts_leave(struct bts *b)
 	bts_connect_drop(b);
 	while (b->items)
 		bts_remove(b->items);
+	bts_pair_drop(b);
 	free(b->reports);
 	if (b->watch >= 0)
 		close(b->watch);
@@ -399,6 +400,9 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 {
 	uint32_t now;
 
+	/* the socket hears every adapter of the machine: only ours counts */
+	if (ev != EV_INDEX_ADDED && (int)index != b->index)
+		return;
 	switch (ev) {
 	case EV_INDEX_REMOVED:
 		if ((int)index == b->index) {
@@ -424,6 +428,7 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 		bts_advert_event(b, ev, p, n);
 		bts_scan_event(b, ev, p, n);
 		bts_connect_event(b, ev, p, n);
+		bts_pair_event(b, ev, p, n);
 		break;
 	}
 }
@@ -471,6 +476,7 @@ int bts_dispatch(struct bts *b)
 		bts_advert_work(b);
 		bts_scan_work(b);
 		bts_listen_work(b);
+		bts_pair_work(b);
 		bts_connect_work(b);
 		bts_arm(b);
 	} while (b->pending & ~handled);

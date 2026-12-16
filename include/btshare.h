@@ -79,6 +79,7 @@ enum bts_kind {
 	BTS_ADVERT = 1,
 	BTS_SCAN,
 	BTS_LISTEN,
+	BTS_PAIRING,
 };
 
 enum bts_item_state {
@@ -172,12 +173,30 @@ struct bts_listen {
 	void (*accepted)(struct bts_item *item, int fd, const struct bts_peer *peer, void *user);
 };
 
+/*
+ * A pairing window: while it is there, other devices can pair with this machine.
+ *
+ * Only one program at a time can have one, or be pairing: bts_add() fails with EBUSY otherwise.
+ * The window closes after SECONDS (0: when the item is removed), and the item is down then.
+ * ALLOW, if given, is asked about each device that wants to pair, and answers 1 or 0; without it
+ * every device is let in. PAIRED tells how it went. The pairing is "just works": nobody confirms
+ * a number. The keys are stored by the library.
+ *
+ * For a device to pair over LE the adapter must be reachable: add a connectable advertisement.
+ */
+struct bts_pairing {
+	unsigned seconds;
+	int (*allow)(struct bts_item *item, const struct bts_peer *peer, void *user);
+	void (*paired)(struct bts_item *item, const struct bts_peer *peer, int ok, void *user);
+};
+
 struct bts_spec {
 	enum bts_kind kind;
 	union {
 		struct bts_advert advert;
 		struct bts_scan scan;
 		struct bts_listen listen;
+		struct bts_pairing pairing;
 	};
 	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);	/* or NULL */
 	void *user;
@@ -213,11 +232,18 @@ struct bts_target {
 	enum bts_transport transport;
 	unsigned number;	/* the PSM or the RFCOMM channel; not used for BTS_GATT */
 	enum bts_security security;
+	int pair;		/* pair with the device first, if it is not paired yet: it must let us */
 	void (*done)(struct bts *b, int fd, void *user);
 	void *user;
 };
 
 int bts_connect(struct bts *b, const struct bts_target *target);
+
+/*
+ * Forget the pairing with a device: its keys go from the kernel and from the key directory.
+ * 0, or -1 with errno and bts_why().
+ */
+int bts_forget(struct bts *b, const char *address);
 void bts_disconnect(struct bts *b, int fd);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */
