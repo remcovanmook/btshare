@@ -6,3 +6,8 @@ libbtshare.so*
 btshare.pc
 __pycache__/
 bindings/lua/btshare.so
+bindings/go/examples/demo/demo
+bindings/rust/target/
+bindings/rust/Cargo.lock
+bindings/node/build/
+bindings/node/node_modules/
