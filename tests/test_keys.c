@@ -90,6 +90,15 @@ int main(void)
 		CHECK("a classic key is stored for a device that had an LE key", bts_keys_store(run, ours, "AA:AA:AA:AA:AA:AA", &nk) == 0);
 		snprintf(cmd, sizeof(cmd), "%s/AA:AA:AA:AA:AA:AA/22:22:22:22:22:22/info.new", ours);
 		CHECK("written under another name first, which is gone", access(cmd, F_OK) < 0);
+		{
+			char *slash = strrchr(run, '/');
+
+			snprintf(cmd, sizeof(cmd), "%s/keys.lock", run);
+			CHECK("the lock is not in the adapter's directory, where the group writes", access(cmd, F_OK) < 0);
+			snprintf(cmd, sizeof(cmd), "%.*s/.%s.keys.lock", (int)(slash - run), run, slash + 1);
+			CHECK("but beside it", access(cmd, F_OK) == 0);
+			unlink(cmd);
+		}
 		k = bts_keys_of(ours, "AA:AA:AA:AA:AA:AA", "22:22:22:22:22:22");
 		CHECK("it has both now: the LE key was kept", (k & BTS_KEY_PRESENT) && (k & BTS_KEY_SC) && (k >> 16 & BTS_KEY_PRESENT) && (k >> 16 & BTS_KEY_AUTH));
 		memcpy(nk.peer, "\x55\x55\x55\x55\x55\x55\x00", 7);

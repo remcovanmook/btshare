@@ -17,6 +17,9 @@ fn main() {
         println!("cargo:rerun-if-changed={}", path.display());
         build.file(path);
     }
+    let errno = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/errno.c");
+    println!("cargo:rerun-if-changed={}", errno.display());
+    build.file(errno);
     println!("cargo:rerun-if-changed={}", top.join("include/btshare.h").display());
     println!("cargo:rerun-if-env-changed=BTSHARE_SRC");
     build.compile("btshare");

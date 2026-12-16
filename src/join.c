@@ -312,7 +312,7 @@ static void interval_apply(struct bts *b)
 		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		if (bts_claim_alive(path) != 1)
 			continue;
-		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		fd = open(path, CLAIM_OPEN);
 		if (fd < 0)
 			continue;
 		if (read(fd, want, sizeof(want)) == (ssize_t)sizeof(want) && want[0] >= 6 && want[0] <= want[1] && want[1] <= 3200 &&
@@ -366,6 +366,8 @@ struct bts_use {
 	struct bts *b;
 	struct bts_use *next;
 	int claim, fd;		/* fd: the channel it was recorded for, -1: the program's own doing */
+	dev_t dev;		/* which socket FD was when it was recorded: a number is given out again */
+	ino_t ino;
 	uint8_t addr[7];
 	char file[80];
 };
@@ -400,8 +402,19 @@ struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd)
 
 	if (!u)
 		return NULL;
+	bts_use_look(b);	/* first: a channel that was closed may have had this descriptor's number */
 	u->b = b;
 	u->fd = fd;
+	if (fd >= 0) {
+		struct stat st;
+
+		if (fstat(fd, &st) == 0) {
+			u->dev = st.st_dev;
+			u->ino = st.st_ino;
+		}
+		if (!b->use_look)
+			b->use_look = bts_now_ms() + USE_LOOK_MS;
+	}
 	memcpy(u->addr, addr, 7);
 	bts_addr_str(device, addr);
 	snprintf(u->file, sizeof(u->file), "%s.%u.%s.%u", device, addr[6], b->name, b->use_seq++);
@@ -415,6 +428,38 @@ struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd)
 	u->next = b->uses;
 	b->uses = u;
 	return u;
+}
+
+/*
+ * The channels that the program has closed by itself, with close() and not bts_disconnect(): as
+ * many languages do, whose own sockets and files close that way. Nothing tells the library, so
+ * it looks: a recorded descriptor that is no longer open, or is another socket now, was closed.
+ * Its record ends as bts_disconnect() would have ended it. From bts_dispatch(), and at least
+ * every USE_LOOK_MS while there is a channel to look at.
+ */
+void bts_use_look(struct bts *b)
+{
+	struct bts_use *u;
+	struct stat st;
+	int any;
+
+again:
+	any = 0;
+	for (u = b->uses; u; u = u->next) {
+		if (u->fd < 0)
+			continue;
+		if (fstat(u->fd, &st) < 0 || st.st_dev != u->dev || st.st_ino != u->ino) {
+			bts_use_end(u, 1);
+			goto again;
+		}
+		any = 1;
+	}
+	b->use_look = any ? bts_now_ms() + USE_LOOK_MS : 0;
+}
+
+int64_t bts_use_due(struct bts *b)
+{
+	return b->use_look;
 }
 
 /* Take a use back. END_LINK: and when no other is recorded, end the device's link. */
@@ -843,6 +888,7 @@ int bts_dispatch(struct bts *b)
 		bts_gatt_work(b);
 		bts_gattc_work(b);
 		bts_connect_work(b);
+		bts_use_look(b);
 		bts_arm(b);
 	} while (b->pending & ~handled);
 	bts_scan_deliver(b);

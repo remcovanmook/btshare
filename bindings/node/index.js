@@ -13,6 +13,7 @@
 'use strict'
 
 const { EventEmitter } = require('events')
+const { EIO, ENOTCONN } = require('os').constants.errno // not the same number on every kind of machine
 const native = require('./btshare.node')
 
 // A UUID as the library takes it: 2 or 16 bytes, as it is written. From a number or hex digits.
@@ -32,13 +33,15 @@ function nameOf (data) {
 
 // A channel to a device: 'data' with each Buffer that comes, 'close' when the other side has closed.
 class Channel extends EventEmitter {
-  constructor (fd, peer) {
+  constructor (fd, peer, adapter) {
     super()
     this.peer = peer
-    this._c = native.channelOpen(fd, data => {
+    const onData = data => {
       if (data) this.emit('data', data)
       else { this.close(); this.emit('close') }
-    })
+    }
+    // with the adapter that handed the channel out, closing it also ends the library's record of it
+    this._c = adapter && adapter._b ? native.channelOpen(fd, onData, adapter._b) : native.channelOpen(fd, onData)
   }
 
   // Send. A channel that has just opened can refuse for a moment: what did not go is sent a little later.
@@ -66,14 +69,14 @@ function uuidString (b) {
 function refusal (status) {
   if (status === 0) return null
   const e = new Error(status > 0 ? `the device refused (ATT error 0x${status.toString(16).padStart(2, '0')})` : 'the connection has gone')
-  e.errno = status > 0 ? 5 : 107 // EIO, ENOTCONN
+  e.errno = status > 0 ? EIO : ENOTCONN
   e.status = status
   return e
 }
 
 function notThere () {
   const e = new Error('the GATT connection is not there')
-  e.errno = 107
+  e.errno = ENOTCONN
   return e
 }
 
@@ -224,7 +227,7 @@ class Adapter {
     return this._add('listen', {
       ...o,
       serviceUuid: o.serviceUuid !== undefined ? uuid(o.serviceUuid) : undefined,
-      accepted: (fd, peer) => { o.accepted(new Channel(fd, peer), peer); return true }
+      accepted: (fd, peer) => { o.accepted(new Channel(fd, peer, this), peer); return true }
     })
   }
 
@@ -256,7 +259,7 @@ class Adapter {
         native.connect(this._b, o, (err, fd) => {
           this._hold(-1)
           if (err) reject(err)
-          else resolve(new Channel(fd, o.address))
+          else resolve(new Channel(fd, o.address, this))
           return true
         })
       } catch (e) {

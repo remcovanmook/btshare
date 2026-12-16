@@ -139,6 +139,12 @@ After the helper's directories and its watching socket were made safe against a 
 - the user put a link to a file in `/etc` in place of the helper's lock file: the next join was refused and said why, and the file in `/etc` was not made
 - the user's program connected to the GATT server of `btconsole serve` on the other adapter and read its characteristics
 
+After the lock for the keys was moved out of the adapter's directory, and files there were opened without waiting, with the same setup:
+
+- a user in the group joined; the lock was `/run/btshare/.<adapter address>.keys.lock`, it belonged to root, and the user could not remove it
+- the user made named pipes in `member`, `adv`, `sdp`, `gatt` and `interval`, and a link to `/etc/shadow` in `sdp`: the next join did not hang, listened on RFCOMM with a record, and removed the pipes; `btshare status` did not hang either
+- the link stayed where it was, and was not read
+
 The filter on the watching socket was tested on an x86-64 machine with kernel 7.0 and a CSR adapter, as root. Three commands were sent to the adapter: Read Local Name, LE Rand and LE Set Advertising Parameters. A socket made as before delivered all three and their answers. The socket with the filter delivered only the advertising command and its answer, and taking the filter off was refused.
 
 `make check` covers the directories with a link in a directory's place. Its part for the helper's case, with a group, runs only as root, so CI skips it; it was run as root by hand.
@@ -186,6 +192,19 @@ Python also ran with asyncio: a connection attempt and a scan in one loop.
 Go and Rust were cross-compiled to static binaries. The Node addon was built against Node 22's headers and ran under Node 20.
 
 Not tested from any module: a pairing window, RFCOMM, and a normal user through the helper.
+
+### Closing a channel
+
+The library records every channel it hands out until `bts_disconnect()`. The modules for Python, Node.js, Lua, Rust and Go closed a channel themselves, so the record stayed until the adapter was left. Two things changed. The library now notices a channel that was closed without it, within two seconds, and ends the record then. And four modules close through the library, so that it happens at once: Python and Node.js when the socket or `Channel` is closed, Lua with `bt:disconnect(fd)` and Rust with `adapter.disconnect(channel)`. A Go channel is an `*os.File`, which closes by itself, so Go relies on the library noticing.
+
+Tested on a real adapter for Python and Go, each with a program that connected over L2CAP to `btshare listen` on the ROCK 5B+ and stayed joined:
+
+- Python: the record in `use/` was there while the channel was open and gone after `sock.close()`
+- Go: the record was still there right after `Close()`, and gone after three more seconds of `Run()`
+
+For Node.js, Lua and Rust the modules' own checks pass, which need no Bluetooth and open no channel. `make check` covers the library's part with a socket of another kind: a descriptor that was closed, and one whose number another socket has since been given.
+
+Changed in the same round and not tested beyond the modules' checks: the MicroPython module keeps a call that waits for its answer until the library has answered it, also after the client was closed; the Node.js module frees what it kept for an adapter's items when the adapter is left; the bleak backend follows a second `asyncio.run()`; the Bluedroid layer frees the list of handles after the event that carries it.
 
 ## Programs for other stacks
 

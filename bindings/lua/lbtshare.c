@@ -686,6 +686,15 @@ static int l_forget(lua_State *L)
 	return 1;
 }
 
+/* bt:disconnect(fd): close a channel that this adapter gave, and end the library's record of it. */
+static int l_disconnect(lua_State *L)
+{
+	struct adapter *a = adapter_at(L);
+
+	bts_disconnect(a->b, (int)luaL_checkinteger(L, 2));
+	return 0;
+}
+
 /* ---- a GATT client ---- */
 
 static const char not_there[] = "the GATT connection is not there";
@@ -1224,7 +1233,7 @@ static int l_close(lua_State *L)
 
 static const luaL_Reg adapter_methods[] = {
 	{ "advertise", l_advertise }, { "scan", l_scan }, { "listen", l_listen }, { "pairing_window", l_pairing_window },
-	{ "gatt_service", l_gatt_service }, { "connect", l_connect }, { "gatt_connect", l_gatt_connect }, { "forget", l_forget }, { "leave", l_leave },
+	{ "gatt_service", l_gatt_service }, { "connect", l_connect }, { "gatt_connect", l_gatt_connect }, { "forget", l_forget }, { "disconnect", l_disconnect }, { "leave", l_leave },
 	{ "fd", l_fd }, { "dispatch", l_dispatch }, { "run", l_run }, { "info", l_info }, { "__gc", l_leave }, { "__close", l_leave },
 	{ NULL, NULL },
 };

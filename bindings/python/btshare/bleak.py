@@ -43,10 +43,15 @@ def configure(name=None, adapter=None):
 def adapter():
     """The program's btshare adapter, dispatching from the running asyncio loop."""
     global _adapter
+    loop = asyncio.get_running_loop()
     if _adapter is None:
         _adapter = btshare.join(_settings["name"] or "bleak-%d" % os.getpid(), adapter=_settings["adapter"])
-        _adapter.attach(asyncio.get_running_loop())
+        _adapter.attach(loop)
         atexit.register(_adapter.leave)
+    elif _adapter._loop is not loop:
+        # a program that calls asyncio.run() more than once has a new loop each time: the adapter
+        # goes with it, or nothing would dispatch and every call would wait until its time is up
+        _adapter.attach(loop)
     return _adapter
 
 

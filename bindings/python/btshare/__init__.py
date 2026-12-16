@@ -226,12 +226,29 @@ def _uuid(value):
     return value
 
 
-def _channel(fd, transport):
+class _Channel(socket.socket):
+    """A channel's socket. Closing it goes through the library, which keeps a record of every
+    channel it hands out and ends the device's link when nobody uses the device any more. A
+    socket that is dropped without close() is closed by Python alone, and the library notices
+    that within two seconds."""
+
+    _adapter = None
+
+    def _real_close(self):
+        adapter = self._adapter
+        if adapter is not None and adapter._handle and self.fileno() >= 0:
+            _library().bts_disconnect(adapter._handle, self.detach())
+        else:
+            super()._real_close()
+
+
+def _channel(fd, transport, adapter=None):
     """The socket of a channel, as a Python socket: the program's, to read, write and close."""
     if transport == "rfcomm":
-        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM, fileno=fd)
+        sock = _Channel(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM, fileno=fd)
     else:
-        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP, fileno=fd)
+        sock = _Channel(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP, fileno=fd)
+    sock._adapter = adapter
     sock.setblocking(True)  # the library's sockets do not block; a Python socket does until told otherwise
     return sock
 
@@ -538,13 +555,17 @@ class Adapter:
     def attach(self, loop=None):
         """Dispatch from an asyncio loop, whenever the library has something to do."""
         import asyncio
-        self._loop = loop or asyncio.get_event_loop()
+        loop = loop or asyncio.get_event_loop()
+        if self._loop is not None and self._loop is not loop and not self._loop.is_closed():
+            self._loop.remove_reader(self.fileno())     # attached to another loop before: this one takes over
+        self._loop = loop
         self._loop.add_reader(self.fileno(), self.dispatch)
 
     def leave(self):
         if self._handle:
             if self._loop:
-                self._loop.remove_reader(self.fileno())
+                if not self._loop.is_closed():
+                    self._loop.remove_reader(self.fileno())
                 self._loop = None
             _library().bts_leave(self._handle)
             self._handle = None
@@ -617,7 +638,7 @@ class Adapter:
         item.on_state = on_state
 
         def on_accept(handle, fd, peer, user):
-            accepted(_channel(fd, transport), peer.contents.address.decode())
+            accepted(_channel(fd, transport, self), peer.contents.address.decode())
         cb = _accepted_cb(on_accept)
         u = _uuid(service_uuid) if service_uuid is not None else b""
         ub = ctypes.create_string_buffer(u, len(u))
@@ -694,7 +715,7 @@ class Adapter:
             if fd < 0:
                 done(None, _failed())
             else:
-                done(_channel(fd, transport), None)
+                done(_channel(fd, transport, self), None)
         cb = _done_cb(on_done)
         self._pending[token] = cb
         target = _Target(address.encode(), int(random), _TRANSPORTS[transport], number, 1 if encrypted else 0, int(pair), cb, None)

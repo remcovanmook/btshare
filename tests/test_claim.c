@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -41,6 +42,14 @@ int main(void)
 	fd = bts_claim_dead(path);
 	CHECK("a link is no claim: not dead, not alive", fd < 0 && errno != EBUSY && bts_claim_alive(path) == 0);
 	unlink(path);
+
+	/* a named pipe with a claim's name: nobody waits for it to be written to, and it is cleaned up as a dead claim */
+	if (mkfifo(path, 0644) < 0)
+		return 1;
+	CHECK("a named pipe is not waited for: no claim that lives", bts_claim_alive(path) == 0);
+	a = bts_claim(dir, "slot", "one");
+	CHECK("and the name can be claimed over it", a >= 0);
+	bts_release(dir, "slot", a);
 
 	/* an owner that is killed: its claim stays as a file, and the next program takes it over */
 	if (pipe(pfd) < 0)

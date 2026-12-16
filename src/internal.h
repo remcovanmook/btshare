@@ -122,8 +122,12 @@ struct sockaddr_rc {
 
 #define RUN_DIR			"/run/btshare"
 #define KEY_DIR			"/var/lib/btshare"
+/*
+ * Where the helper is. The Makefile says where it installs it; this is for a build that does not
+ * go through the Makefile (Go, Rust), and is where "make install" puts it when nothing else is said.
+ */
 #ifndef BTS_HELPER
-#define BTS_HELPER		"/usr/libexec/btshare-helper"
+#define BTS_HELPER		"/usr/local/libexec/btshare-helper"
 #endif
 
 /* The kernel's key records (include/net/bluetooth/mgmt.h); addr: 6 bytes and the address type. */
@@ -143,6 +147,12 @@ struct bts_newkeys {
 #define NAME_MAX_LEN		32
 #define DIR_LEN			160
 #define PATH_LEN		512
+/*
+ * How a file in an adapter's directories is opened for reading. Every program of the group
+ * writes there, so a name may be anything: a link is not followed (it would be read, or locked,
+ * as root), and a named pipe does not make the open wait for somebody to write to it.
+ */
+#define CLAIM_OPEN		(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
 
 struct bts {
 	const struct bts_events *events;
@@ -180,6 +190,7 @@ struct bts {
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	struct bts_use *uses;	/* devices this program has a channel to (join.c) */
 	unsigned use_seq;
+	int64_t use_look;	/* when to look again for channels the program closed itself; 0: there are none to look at */
 	int interval;		/* the claim of the LE interval this program wants; -1: none */
 	int interval_set;	/* the adapter's interval was set from here */
 	int set_connectable;	/* "connectable" was switched on here: again when the adapter comes back */
@@ -416,6 +427,9 @@ int bts_set_on(struct bts *b, unsigned op, const char *what);
 struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd);
 void bts_use_end(struct bts_use *u, int end_link);
 int bts_use_fd(struct bts *b, int fd);
+void bts_use_look(struct bts *b);
+int64_t bts_use_due(struct bts *b);
+#define USE_LOOK_MS		2000	/* a channel the program closed by itself is noticed within this */
 void bts_sweep(struct bts *b);
 
 #endif

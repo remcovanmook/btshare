@@ -446,7 +446,7 @@ static void load_records(struct bts *b)
 			bts_claim_bury(path, fd);
 			continue;
 		}
-		fd = open(path, O_RDONLY | O_CLOEXEC);
+		fd = open(path, CLAIM_OPEN);
 		if (fd < 0)
 			continue;
 		n = read(fd, data, sizeof(data));
