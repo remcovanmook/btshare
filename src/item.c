@@ -64,6 +64,8 @@ struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec)
 		it = bts_pairing_add(b, &spec->pairing);
 	else if (spec && spec->kind == BTS_GATT_SERVICE)
 		it = bts_gatt_add(b, &spec->gatt);
+	else if (spec && spec->kind == BTS_RECORD)
+		it = bts_record_add(b, &spec->record);
 	else
 		bts_fail(EINVAL, "no such kind of thing to add");
 	if (!it && errno == ENOSYS)
@@ -91,7 +93,7 @@ void bts_remove(struct bts_item *it)
 		bts_advert_remove(it);
 	else if (it->kind == BTS_SCAN)
 		bts_scan_remove(it);
-	else if (it->kind == BTS_LISTEN)
+	else if (it->kind == BTS_LISTEN || it->kind == BTS_RECORD)
 		bts_listen_remove(it);
 	else if (it->kind == BTS_PAIRING)
 		bts_pairing_remove(it);

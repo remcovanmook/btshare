@@ -281,7 +281,9 @@ A target can ask for a pairing first. The library then takes the pairing claim, 
 
 Whether a link can be ended is a question no program can answer alone: it does not see the others' channels. So each use of a device is a claim in `use/`, named after the device, the kind of link and the program. The library makes one for every channel it hands out, and takes it back in `bts_disconnect`. The holder of the GATT server makes one for a device while it has subscribed to any program's service. A program that opens a socket of its own, such as a classic L2CAP channel, which the library has no listener for, calls `bts_use` before it opens the socket and `bts_unuse` after it has closed it.
 
-Taking a use back ends the device's link on that kind of link when no other use is recorded. A use that is never taken back keeps the link up, and ends with its program. The record is made before the socket is opened, so that a program that is about to connect is seen by one that is about to end the link.
+Taking a use back with `bts_unuse` ends the device's link on that kind of link when no other use is recorded. `bts_drop_use` takes it back and leaves the link, for a link that has gone by itself or that the program wants to stay. A use that is never taken back keeps the link up, and ends with its program. The record is made before the socket is opened, so that a program that is about to connect is seen by one that is about to end the link.
+
+A program with an RFCOMM listener of its own still wants other devices to find its service. A record item (`BTS_RECORD`) publishes the service's record, with the channel and a name, in the SDP server that the programs share, and makes the adapter connectable, as a listener of the library's does.
 
 ### The LE connection interval
 

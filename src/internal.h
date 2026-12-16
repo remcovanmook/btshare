@@ -272,10 +272,12 @@ static inline void bts_watch_close(struct bts *b) { (void)b; }
 /* channel.c */
 #ifndef BTS_NO_LISTEN
 struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l);
+struct bts_item *bts_record_add(struct bts *b, const struct bts_record *r);
 void bts_listen_remove(struct bts_item *item);
 void bts_listen_work(struct bts *b);
 #else
 static inline struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l) { (void)b; (void)l; errno = ENOSYS; return NULL; }
+static inline struct bts_item *bts_record_add(struct bts *b, const struct bts_record *r) { (void)b; (void)r; errno = ENOSYS; return NULL; }
 static inline void bts_listen_remove(struct bts_item *item) { (void)item; }
 static inline void bts_listen_work(struct bts *b) { (void)b; }
 #endif

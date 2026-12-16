@@ -466,6 +466,12 @@ void bts_unuse(struct bts_use *use)
 		bts_use_end(use, 1);
 }
 
+void bts_drop_use(struct bts_use *use)
+{
+	if (use)
+		bts_use_end(use, 0);
+}
+
 /* A program that had a wish has gone without taking it back: the adapter's interval is still its doing. */
 static void drop_interval(struct bts *b, const char *name)
 {

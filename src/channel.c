@@ -146,10 +146,47 @@ struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
 	return it;
 }
 
+/* The record alone, for a service that the program listens for with a socket of its own. */
+struct bts_item *bts_record_add(struct bts *b, const struct bts_record *r)
+{
+	struct bts_item *it;
+
+	if (r->channel < 1 || r->channel > 30 || !r->service_uuid) {
+		bts_fail(EINVAL, "a record: an RFCOMM channel (1 to 30) and the service's UUID");
+		return NULL;
+	}
+	it = calloc(1, sizeof(*it));
+	if (!it)
+		return NULL;
+	it->claim = bts_sdp_publish(b, r->service_uuid, r->service_uuid_len, r->channel, r->service_name, it->record, sizeof(it->record));
+	if (it->claim < 0) {
+		int e = errno;
+
+		free(it);
+		errno = e;
+		return NULL;
+	}
+	if (b->index >= 0 && (b->settings & SET_BREDR) && !(b->settings & SET_CONNECTABLE))
+		b->set_connectable = bts_set_on(b, OP_SET_CONNECTABLE, "connectable") == 0 || b->set_connectable;
+	it->b = b;
+	it->kind = BTS_RECORD;
+	it->fd = -1;
+	it->transport = BTS_RFCOMM;
+	it->number = r->channel;
+	it->state = BTS_ITEM_UP;
+	it->told = BTS_ITEM_PENDING;
+	it->next = b->items;
+	b->items = it;
+	b->generation++;
+	return it;
+}
+
 void bts_listen_remove(struct bts_item *it)
 {
 	if (it->claim >= 0)
 		bts_sdp_unpublish(it->b, it->record, it->claim);
+	if (it->fd < 0)
+		return;		/* a record alone */
 	epoll_ctl(it->b->ep, EPOLL_CTL_DEL, it->fd, NULL);
 	close(it->fd);
 }
