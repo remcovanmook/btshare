@@ -23,5 +23,6 @@
 #endif
 #define BLE_42_FEATURE_SUPPORT TRUE
 #define BLE_50_FEATURE_SUPPORT FALSE
+#define SMP_INCLUDED TRUE
 
 #endif

@@ -27,7 +27,7 @@ libbtshare-bluedroid.a: obj/host.o
 	$(AR) rcs $@ $^
 
 # The checks: Espressif's GATT server examples, their sources as they are. One builds its
-# services call by call, the other from a table.
+# services call by call, one from a table, and one asks for security.
 gatt_server: libbtshare-bluedroid.a $(BTSHARE)/libbtshare.a
 	$(CC) -std=gnu11 $(CFLAGS) -w $(INC) -DCONFIG_EXAMPLE_CHAR_READ_DATA_LEN=4 $(EX)/gatt_server/main/gatts_demo.c \
 		libbtshare-bluedroid.a $(BTSHARE)/libbtshare.a -o $@
@@ -37,9 +37,15 @@ gatt_table: libbtshare-bluedroid.a $(BTSHARE)/libbtshare.a
 		$(EX)/gatt_server_service_table/main/gatts_table_creat_demo.c \
 		libbtshare-bluedroid.a $(BTSHARE)/libbtshare.a -o $@
 
-check: gatt_server gatt_table
+# The security example: its characteristics ask for an encrypted link, and it asks for bonding.
+gatt_security: libbtshare-bluedroid.a $(BTSHARE)/libbtshare.a
+	$(CC) -std=gnu11 $(CFLAGS) -w $(INC) -I$(EX)/gatt_security_server/main \
+		$(EX)/gatt_security_server/main/example_ble_sec_gatts_demo.c \
+		libbtshare-bluedroid.a $(BTSHARE)/libbtshare.a -o $@
+
+check: gatt_server gatt_table gatt_security
 
 clean:
-	rm -rf obj libbtshare-bluedroid.a gatt_server gatt_table
+	rm -rf obj libbtshare-bluedroid.a gatt_server gatt_table gatt_security
 
 .PHONY: all check clean

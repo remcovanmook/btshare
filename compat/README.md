@@ -7,7 +7,7 @@ program calls, done with btshare.
 | Directory | For programs written for | The check |
 |---|---|---|
 | `nimble/` | the NimBLE host, as on an ESP32 | ESP-IDF's `bleprph` example |
-| `bluedroid/` | ESP-IDF's Bluedroid API | ESP-IDF's `gatt_server` and `gatt_server_service_table` examples |
+| `bluedroid/` | ESP-IDF's Bluedroid API | ESP-IDF's `gatt_server`, `gatt_server_service_table` and `gatt_security_server` examples |
 | `btstack/` | BlueKitchen's BTstack | BTstack's `gatt_counter` example |
 
 `esp/` has what the two layers for ESP-IDF share: the few headers of ESP-IDF that a Bluetooth

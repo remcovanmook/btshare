@@ -180,6 +180,15 @@ BTstack, with `gatt_counter`:
 - the example's characteristic asks for encryption: without a pairing, the client's read, write and subscription were refused with "insufficient encryption"
 - with a database that does not ask for encryption, and the same source: the client read the counter, wrote it, subscribed, and got the counter that the example sends every second from its timer
 
-Not tested: pairing with any of the three, and scanning from any of the three. An attempt to pair into the spare adapter from the other machine got no answer to the pairing request, three times on one link. The same happened with btshare's own pairing window in place of the layer, so the layers were not what failed, and the cause is open. The earlier record above has a pairing into this adapter that went through on a third attempt.
+Pairing, with a GATT client on the other machine that pairs through btshare:
+
+- BTstack, `gatt_counter` as it is: the client paired, read the counter over the encrypted link, and got the counter's notifications every second
+- NimBLE, `bleprph` with its encryption setting on: without a pairing the read, write and subscription were refused; with one, the example got the encryption change event and reported the link as encrypted and bonded, and the client read the characteristic and subscribed
+- Bluedroid, `gatt_security_server`: the example got the authentication-complete event with success, and the client read its characteristics and subscribed
+- in all three the key was stored by btshare on the example's side
+
+Not tested: scanning from any of the three.
+
+One adapter could not be used for this. Pairing from a CSR USB dongle on the other machine got no answer to the pairing request, three times on one link, and the same with btshare's own pairing window in place of a layer. From that machine's built-in adapter it worked at once. The cause is open.
 
 That attempt found a fault in the library, which is corrected: a GATT client that pairs now brings the link up before the pairing, as a channel does. Before, the pairing request was the first packet on a new link, and trying again ended the link. The GATT client's test with a pairing, against the box, passed again after the change.

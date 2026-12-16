@@ -510,6 +510,17 @@ esp_err_t esp_ble_gap_stop_advertising(void)
 	return ESP_OK;
 }
 
+/*
+ * A private address of the program's own is not set: the adapter has its address, which is every
+ * program's. The program is told that it is done, so that it goes on.
+ */
+esp_err_t esp_ble_gap_config_local_privacy(bool privacy_enable)
+{
+	(void)privacy_enable;
+	gap_event(ESP_GAP_BLE_SET_LOCAL_PRIVACY_COMPLETE_EVT)->local_privacy_cmpl.status = ESP_BT_STATUS_SUCCESS;
+	return ESP_OK;
+}
+
 /* The link's timing is the adapter's and the other device's to settle: the program is told its wish came true. */
 esp_err_t esp_ble_gap_update_conn_params(esp_ble_conn_update_params_t *p)
 {
@@ -648,6 +659,44 @@ esp_err_t esp_ble_remove_bond_device(esp_bd_addr_t bd_addr)
 
 	bda_str(address, bd_addr);
 	return bts && bts_forget(bts, address) == 0 ? ESP_OK : ESP_FAIL;
+}
+
+/* Pairing is "just works": no passkey or number is asked for, so there is none to answer. */
+esp_err_t esp_ble_passkey_reply(esp_bd_addr_t bd_addr, bool accept, uint32_t passkey)
+{
+	(void)bd_addr;
+	(void)accept;
+	(void)passkey;
+	return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t esp_ble_confirm_reply(esp_bd_addr_t bd_addr, bool accept)
+{
+	(void)bd_addr;
+	(void)accept;
+	return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t esp_ble_oob_req_reply(esp_bd_addr_t bd_addr, uint8_t *TK, uint8_t len)
+{
+	(void)bd_addr;
+	(void)TK;
+	(void)len;
+	return ESP_ERR_NOT_SUPPORTED;
+}
+
+/* The bonds are btshare's, and are the adapter's and not this program's: the program is shown none. */
+int esp_ble_get_bond_device_num(void)
+{
+	return 0;
+}
+
+esp_err_t esp_ble_get_bond_device_list(int *dev_num, esp_ble_bond_dev_t *dev_list)
+{
+	(void)dev_list;
+	if (dev_num)
+		*dev_num = 0;
+	return ESP_OK;
 }
 
 /* btshare does not end a link: other programs may be using it. */

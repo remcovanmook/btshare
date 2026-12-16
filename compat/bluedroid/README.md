@@ -4,9 +4,9 @@ Programs written for ESP-IDF's Bluedroid API (`esp_ble_gap_`, `esp_ble_gatts_`),
 on a shared adapter. The program's source does not change: it is compiled against ESP-IDF's own
 headers, and this layer provides the functions behind them with btshare.
 
-The checks for this are two of Espressif's examples from ESP-IDF, built as they are:
-`gatt_server`, which builds its services call by call, and `gatt_server_service_table`, which
-gives a table. Both advertise, serve their characteristics, notify, and report connections.
+The checks for this are three of Espressif's examples from ESP-IDF, built as they are:
+`gatt_server`, which builds its services call by call, `gatt_server_service_table`, which gives
+a table, and `gatt_security_server`, which asks for bonding and encrypted characteristics.
 
 ## Building
 
@@ -14,7 +14,7 @@ gives a table. Both advertise, serve their characteristics, notify, and report c
 make                # in the top directory: libbtshare.a
 cd compat/bluedroid
 make                # fetches the headers, builds libbtshare-bluedroid.a
-make check          # Espressif's examples: gatt_server and gatt_table
+make check          # Espressif's examples: gatt_server, gatt_table, gatt_security
 sudo ./gatt_server
 ```
 
@@ -73,11 +73,16 @@ A function that is not there fails at link time, with its name.
 - **Connections.** A connect event is given for a device that connects while this program
   advertises. The adapter does not say which program's advertisement a device answered, so
   when two programs advertise, both see the device.
+- **The adapter's address.** The program has the adapter's own public address.
+  `esp_ble_gap_config_local_privacy` reports success and sets nothing.
 - **Ending a connection.** `esp_ble_gap_disconnect` returns `ESP_ERR_NOT_SUPPORTED`. Other
   programs may be using the link, and btshare does not end one.
 - **The link's timing.** `esp_ble_gap_update_conn_params` reports success with the values that
   were asked for. The adapter and the other device settle the timing.
-- **Pairing is "just works".** No passkey is shown, asked for or compared.
+- **Pairing is "just works".** No passkey is shown, asked for or compared, and the functions that
+  answer one return `ESP_ERR_NOT_SUPPORTED`.
+- **The list of bonded devices is empty.** The bonds are the adapter's, kept by btshare, and are
+  not this program's alone.
 - **Long values.** A value is read and written whole, up to 512 bytes. The program does not get
   prepared writes.
 - **One thread.** Events are given from the loop that runs after `app_main()`, and during

@@ -23,7 +23,8 @@ if [ ! -d upstream/esp-idf/components/bt/porting ]; then
 	git -C upstream/esp-idf sparse-checkout set components/bt/porting components/bt/host/nimble/port \
 		components/bt/host/bluedroid/api/include \
 		examples/bluetooth/nimble/common/nimble_peripheral_utils examples/bluetooth/nimble/bleprph \
-		examples/bluetooth/bluedroid/ble/gatt_server/main examples/bluetooth/bluedroid/ble/gatt_server_service_table/main
+		examples/bluetooth/bluedroid/ble/gatt_server/main examples/bluetooth/bluedroid/ble/gatt_server_service_table/main \
+		examples/bluetooth/bluedroid/ble/gatt_security_server/main
 fi
 # BTstack is under BlueKitchen's own licence, which allows use for personal benefit only: see
 # compat/btstack/README.md before using it for anything else.
