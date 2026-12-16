@@ -36,6 +36,18 @@ check: obj/test_claim obj/test_keys obj/test_advert obj/test_scan
 	obj/test_advert
 	obj/test_scan
 
+# The library as a small program takes it: without the kinds of item it leaves out. Two sets: what
+# btclient uses (join, scan, pairing, connections), and the least there is (join and connections).
+SMALL_1 = claim mgmt addr keys join item scan channel pairing helper
+SMALL_2 = claim mgmt addr keys join item channel pairing helper
+check-small:
+	@mkdir -p obj/small1 obj/small2
+	@for f in $(SMALL_1); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_LISTEN -DBTS_NO_GATT -c -o obj/small1/$$f.o src/$$f.c || exit 1; done
+	$(CC) $(ALL) $(LDFLAGS) -o obj/small1/small tests/small.c obj/small1/*.o
+	@for f in $(SMALL_2); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_SCAN -DBTS_NO_LISTEN -DBTS_NO_GATT -c -o obj/small2/$$f.o src/$$f.c || exit 1; done
+	$(CC) $(ALL) $(LDFLAGS) -o obj/small2/small tests/small.c obj/small2/*.o
+	@echo "ok: the library builds and links with kinds left out"
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
@@ -46,4 +58,4 @@ install: all
 clean:
 	rm -rf obj libbtshare.a btshare btshare-helper
 
-.PHONY: all check install clean
+.PHONY: all check check-small install clean
