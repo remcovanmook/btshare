@@ -317,3 +317,7 @@ Python, through the bleak backend with bleak 3.1: the descriptors were listed wi
 Not tested on an adapter in these modules: a write, a pairing, a device that ends the connection, and leaving with requests still waiting. The modules' own tests, which need no adapter, cover a client that is closed or gone.
 
 The Lua module let an item that was removed after its adapter was left reach memory the library had freed. An adapter now lets go of its items when it is left.
+
+## A record for a socket of the program's own, and a use that is dropped
+
+Both were tested through `btconsole serve` with its share backend, which listens with sockets of its own: its Serial Port record was published with the record item, and a client found the channel and opened it. A use that it had recorded for a paired device was dropped when the link went, and taken back with the link's end when the daemon wanted the link gone.

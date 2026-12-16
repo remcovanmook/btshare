@@ -101,6 +101,7 @@ enum bts_kind {
 	BTS_LISTEN,
 	BTS_PAIRING,
 	BTS_GATT_SERVICE,
+	BTS_RECORD,
 };
 
 enum bts_item_state {
@@ -292,6 +293,20 @@ struct bts_gatt {
 	void (*subscribed)(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, int on, void *user);
 };
 
+/*
+ * A record of an RFCOMM service that the program listens for with a socket of its own: other
+ * devices find the service, with CHANNEL and SERVICE_NAME, as they find a listener's. The adapter
+ * is made to answer when it is called ("connectable"), as for an RFCOMM listener. A program has
+ * a socket of its own when it has to hold on to its connections in a way a listener's function
+ * does not allow; it records what it uses with bts_use().
+ */
+struct bts_record {
+	unsigned channel;
+	const unsigned char *service_uuid;	/* 2 or 16 bytes, as it is written */
+	unsigned service_uuid_len;
+	const char *service_name;
+};
+
 struct bts_spec {
 	enum bts_kind kind;
 	union {
@@ -300,6 +315,7 @@ struct bts_spec {
 		struct bts_listen listen;
 		struct bts_pairing pairing;
 		struct bts_gatt gatt;
+		struct bts_record record;
 	};
 	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);	/* or NULL */
 	void *user;
@@ -461,6 +477,8 @@ BTS_API void bts_disconnect(struct bts *b, int fd);
 struct bts_use;
 BTS_API struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic);
 BTS_API void bts_unuse(struct bts_use *use);
+/* Take a use back and leave the link as it is: for a link that has gone by itself, or that the program does not want ended. */
+BTS_API void bts_drop_use(struct bts_use *use);
 /*
  * The interval of LE connections, which is one setting for the adapter: the time between two
  * moments at which the devices can exchange data. A program says what it wants, in milliseconds
