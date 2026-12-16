@@ -9,7 +9,7 @@ LIBEXECDIR ?= $(PREFIX)/libexec
 GROUP      ?= bluetooth
 ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"'
 
-SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/item.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/gatt.c src/helper.c
+SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/item.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/gatt.c src/gattc.c src/helper.c
 OBJ = $(SRC:src/%.c=obj/%.o)
 
 SO  = libbtshare.so.0
@@ -58,9 +58,9 @@ SMALL_1 = claim mgmt addr keys join item scan channel pairing helper
 SMALL_2 = claim mgmt addr keys join item channel pairing helper
 check-small:
 	@mkdir -p obj/small1 obj/small2
-	@for f in $(SMALL_1); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_LISTEN -DBTS_NO_GATT -c -o obj/small1/$$f.o src/$$f.c || exit 1; done
+	@for f in $(SMALL_1); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_LISTEN -DBTS_NO_GATT -DBTS_NO_GATT_CLIENT -c -o obj/small1/$$f.o src/$$f.c || exit 1; done
 	$(CC) $(ALL) $(LDFLAGS) -o obj/small1/small tests/small.c obj/small1/*.o
-	@for f in $(SMALL_2); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_SCAN -DBTS_NO_LISTEN -DBTS_NO_GATT -c -o obj/small2/$$f.o src/$$f.c || exit 1; done
+	@for f in $(SMALL_2); do $(CC) $(ALL) -DBTS_NO_ADVERT -DBTS_NO_SCAN -DBTS_NO_LISTEN -DBTS_NO_GATT -DBTS_NO_GATT_CLIENT -c -o obj/small2/$$f.o src/$$f.c || exit 1; done
 	$(CC) $(ALL) $(LDFLAGS) -o obj/small2/small tests/small.c obj/small2/*.o
 	@echo "ok: the library builds and links with kinds left out"
 

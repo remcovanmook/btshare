@@ -170,6 +170,7 @@ struct bts {
 	struct bts_pair *pair;		/* pairing.c */
 	struct bts_sdp *sdp;		/* sdp.c */
 	struct bts_gattd *gatt;		/* gatt.c */
+	struct bts_gattc *clients;	/* gattc.c */
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
@@ -283,6 +284,17 @@ static inline void bts_gatt_remove(struct bts_item *item) { (void)item; }
 static inline void bts_gatt_work(struct bts *b) { (void)b; }
 static inline long bts_gatt_due(struct bts *b) { (void)b; return 0; }
 static inline void bts_gatt_drop(struct bts *b) { (void)b; }
+#endif
+
+/* gattc.c */
+#ifndef BTS_NO_GATT_CLIENT
+void bts_gattc_work(struct bts *b);
+long bts_gattc_due(struct bts *b);
+void bts_gattc_drop(struct bts *b);
+#else
+static inline void bts_gattc_work(struct bts *b) { (void)b; }
+static inline long bts_gattc_due(struct bts *b) { (void)b; return 0; }
+static inline void bts_gattc_drop(struct bts *b) { (void)b; }
 #endif
 
 /* sdp.c */

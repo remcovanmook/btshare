@@ -410,6 +410,7 @@ void bts_leave(struct bts *b)
 	if (!b)
 		return;
 	bts_gatt_drop(b);	/* first: it hands the GATT server's place to another program, with what is connected */
+	bts_gattc_drop(b);
 	bts_connect_drop(b);
 	while (b->items)
 		bts_remove(b->items);
@@ -545,6 +546,7 @@ int bts_dispatch(struct bts *b)
 		bts_pair_work(b);
 		bts_sdp_work(b);
 		bts_gatt_work(b);
+		bts_gattc_work(b);
 		bts_connect_work(b);
 		bts_arm(b);
 	} while (b->pending & ~handled);

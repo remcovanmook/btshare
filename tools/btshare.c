@@ -16,6 +16,9 @@
  *   btshare gatt NAME ADAPTER UUID16
  *                                 join, and offer a GATT service with that UUID (four hex digits):
  *                                 a value to read and write, and one that counts every second
+ *   btshare gattc NAME ADAPTER ADDRESS [encrypted] [pair] [random]
+ *                                 join, connect to a device's GATT server, print what it has, read
+ *                                 what can be read, and print its notifications for a few seconds
  *   btshare pairing NAME ADAPTER [SECONDS]
  *                                 join, and let devices pair with this machine, with a
  *                                 connectable advertisement "share-NAME"
@@ -32,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../src/internal.h"
@@ -371,6 +375,130 @@ static int cmd_gatt(const char *name, const char *adapter, const char *uuid16)
 	return 0;
 }
 
+static int gattc_state;	/* 0: connecting; 1: connected; -1: failed or gone */
+static struct bts_gattc *gattc;
+
+static void print_uuid(const unsigned char *u, unsigned n)
+{
+	unsigned i;
+
+	for (i = 0; i < n; i++)
+		printf("%s%02x", n == 16 && (i == 4 || i == 6 || i == 8 || i == 10) ? "-" : "", u[i]);
+}
+
+static void gattc_read_done(struct bts_gattc *g, int status, const unsigned char *data, unsigned len, void *user)
+{
+	const struct bts_gattc_chrc *c = user;
+	unsigned i;
+
+	(void)g;
+	printf("  read ");
+	print_uuid(c->uuid, c->uuid_len);
+	if (status) {
+		printf(": refused (%s%#x)\n", status < 0 ? "the connection has gone, " : "", status < 0 ? 0 : status);
+		return;
+	}
+	printf(": %u bytes: ", len);
+	for (i = 0; i < len && i < 40; i++)
+		printf(data[i] >= 0x20 && data[i] < 0x7f ? "%c" : "\\x%02x", data[i]);
+	printf("%s\n", len > 40 ? "..." : "");
+	fflush(stdout);
+}
+
+static void gattc_notified(struct bts_gattc *g, unsigned handle, const unsigned char *data, unsigned len, void *user)
+{
+	(void)g;
+	(void)user;
+	printf("  notification from handle %#06x: %u bytes: %.*s\n", handle, len, (int)(len > 40 ? 40 : len), (const char *)data);
+	fflush(stdout);
+}
+
+static void gattc_gone(struct bts_gattc *g, void *user)
+{
+	(void)g;
+	(void)user;
+	printf("the device has disconnected\n");
+	gattc_state = -1;
+	gattc = NULL;
+}
+
+static void gattc_connected(struct bts *b, struct bts_gattc *g, void *user)
+{
+	const struct bts_gattc_chrc *c;
+	unsigned n, i;
+
+	(void)b;
+	(void)user;
+	if (!g) {
+		fprintf(stderr, "btshare: %s\n", bts_why());
+		gattc_state = -1;
+		return;
+	}
+	gattc = g;
+	gattc_state = 1;
+	n = bts_gattc_table(g, &c);
+	printf("connected, packets of %u bytes; %u characteristics:\n", bts_gattc_mtu(g), n);
+	for (i = 0; i < n; i++) {
+		printf("  %#06x  service ", c[i].handle);
+		print_uuid(c[i].service, c[i].service_len);
+		printf("  characteristic ");
+		print_uuid(c[i].uuid, c[i].uuid_len);
+		printf(" %s%s%s%s\n", c[i].properties & BTS_CHRC_READ ? " read" : "", c[i].properties & BTS_CHRC_WRITE ? " write" : "",
+		       c[i].properties & BTS_CHRC_WRITE_NO_ANSWER ? " write-without-answer" : "",
+		       c[i].properties & (BTS_CHRC_NOTIFY | 0x20) ? " notify" : "");
+	}
+	for (i = 0; i < n; i++) {
+		if (c[i].properties & BTS_CHRC_READ)
+			bts_gattc_read(g, c[i].handle, gattc_read_done, (void *)&c[i]);
+		if (c[i].properties & (BTS_CHRC_NOTIFY | 0x20))
+			bts_gattc_subscribe(g, c[i].handle, 1, NULL, NULL);
+	}
+	fflush(stdout);
+}
+
+static int cmd_gattc(int argc, char **argv)
+{
+	struct bts_gatt_target t = { .address = argv[4], .connected = gattc_connected, .disconnected = gattc_gone, .notified = gattc_notified };
+	struct pollfd p[2];
+	struct bts *b;
+	long end = 0;
+	int i;
+
+	for (i = 5; i < argc; i++) {
+		if (!strcmp(argv[i], "encrypted"))
+			t.security = BTS_SEC_ENCRYPTED;
+		else if (!strcmp(argv[i], "pair"))
+			t.pair = 1;
+		else if (!strcmp(argv[i], "random"))
+			t.random = 1;
+		else
+			return 2;
+	}
+	b = joined(argv[2], argv[3]);
+	if (!b)
+		return 1;
+	if (bts_gatt_connect(b, &t) < 0) {
+		fprintf(stderr, "btshare: %s\n", bts_why());
+		bts_leave(b);
+		return 1;
+	}
+	p[0] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
+	p[1] = (struct pollfd){ .fd = stop_fd(), .events = POLLIN };
+	/* until it is connected, then six seconds for the answers and the notifications */
+	while (gattc_state >= 0 && poll(p, 2, 500) >= 0 && !p[1].revents) {
+		if (p[0].revents && bts_dispatch(b) < 0)
+			break;
+		if (gattc_state == 1 && !end)
+			end = time(NULL) + 6;
+		if (end && time(NULL) >= end)
+			break;
+	}
+	if (gattc)
+		bts_gattc_close(gattc);
+	bts_leave(b);
+	return gattc_state == 1 || end ? 0 : 1;
+}
+
 static int cmd_pairing(const char *name, const char *adapter, const char *seconds)
 {
 	struct bts *b = joined(name, adapter);
@@ -581,6 +709,13 @@ int main(int argc, char **argv)
 
 		return cmd_listen(argv[2], argv[3], argv[4], argc - enc == 6 ? argv[5] : NULL, enc);
 	}
+	if (argc >= 5 && !strcmp(argv[1], "gattc")) {
+		int r = cmd_gattc(argc, argv);
+
+		if (r != 2)
+			return r;
+		goto usage;
+	}
 	if (argc == 5 && !strcmp(argv[1], "gatt"))
 		return cmd_gatt(argv[2], argv[3], argv[4]);
 	if ((argc == 4 || argc == 5) && !strcmp(argv[1], "pairing"))
@@ -613,6 +748,7 @@ usage:
 			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER] [encrypted]\n"
 			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]\n"
 			"       btshare gatt NAME hciN|ADDRESS UUID16\n"
+			"       btshare gattc NAME hciN|ADDRESS DEVICE [encrypted] [pair] [random]\n"
 			"       btshare pairing NAME hciN|ADDRESS [SECONDS]\n"
 			"       btshare forget NAME hciN|ADDRESS DEVICE\n"
 			"       btshare advertise NAME hciN|ADDRESS LOCALNAME [connectable]\n"

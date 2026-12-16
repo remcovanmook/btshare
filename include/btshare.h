@@ -309,6 +309,60 @@ struct bts_target {
 BTS_API int bts_connect(struct bts *b, const struct bts_target *target);
 
 /*
+ * A GATT client: the services of another device.
+ *
+ * bts_gatt_connect() connects to a device's GATT server and finds out what it has. The result
+ * comes from bts_dispatch(), to CONNECTED: the client, or NULL with errno and bts_why(). The
+ * kernel lets one program at a time be the GATT client of a device: a second one gets EBUSY.
+ *
+ * bts_gattc_table() gives what was found: every characteristic, with the service it is in. A
+ * characteristic is named by its handle in the calls below.
+ *
+ * A read or a write is asked for, and answered later, from bts_dispatch(), through the function
+ * given with it: STATUS is 0, or the device's error code (an ATT error, such as 0x05 for
+ * "insufficient authentication"), or -1 when the connection has gone. A value that does not fit
+ * in one answer is read in parts, up to 512 bytes. A write WITH_ANSWER 0 is sent and not answered.
+ *
+ * bts_gattc_subscribe() asks for a characteristic's notifications, which go to NOTIFIED.
+ *
+ * DISCONNECTED tells that the connection has gone. The client is not to be used after that
+ * function returns, nor after bts_gattc_close(), which ends it from this side.
+ */
+struct bts_gattc;
+
+struct bts_gattc_chrc {
+	unsigned handle;		/* of its value: what read, write and subscribe take */
+	unsigned properties;		/* BTS_CHRC_*, as the device says */
+	unsigned char uuid[16];		/* as it is written; UUID_LEN is 2 or 16 */
+	unsigned uuid_len;
+	unsigned char service[16];	/* the service it is in */
+	unsigned service_len;
+	unsigned service_handle;
+};
+
+struct bts_gatt_target {
+	const char *address;
+	int random;
+	enum bts_security security;
+	int pair;		/* pair first, if the devices are not paired */
+	void (*connected)(struct bts *b, struct bts_gattc *g, void *user);
+	void (*disconnected)(struct bts_gattc *g, void *user);	/* or NULL */
+	void (*notified)(struct bts_gattc *g, unsigned handle, const unsigned char *data, unsigned len, void *user);	/* or NULL */
+	void *user;
+};
+
+BTS_API int bts_gatt_connect(struct bts *b, const struct bts_gatt_target *target);
+BTS_API unsigned bts_gattc_table(const struct bts_gattc *g, const struct bts_gattc_chrc **chrcs);	/* how many */
+BTS_API unsigned bts_gattc_mtu(const struct bts_gattc *g);
+BTS_API int bts_gattc_read(struct bts_gattc *g, unsigned handle,
+			   void (*done)(struct bts_gattc *g, int status, const unsigned char *data, unsigned len, void *user), void *user);
+BTS_API int bts_gattc_write(struct bts_gattc *g, unsigned handle, const void *data, unsigned len, int with_answer,
+			    void (*done)(struct bts_gattc *g, int status, void *user), void *user);
+BTS_API int bts_gattc_subscribe(struct bts_gattc *g, unsigned handle, int on,
+				void (*done)(struct bts_gattc *g, int status, void *user), void *user);
+BTS_API void bts_gattc_close(struct bts_gattc *g);
+
+/*
  * Forget the pairing with a device: its keys go from the kernel and from the key directory.
  * 0, or -1 with errno and bts_why().
  */
