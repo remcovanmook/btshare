@@ -14,6 +14,7 @@ The library is young and has been tested on one kernel and one adapter. It can:
 - **Listen** on an L2CAP PSM or an RFCOMM channel, and **connect** to another device. The library brings the link up before it asks for a channel, because a request sent as the link comes up can be lost.
 - **Pair**: open a window in which other devices can pair with the machine, or pair with a device before connecting to it. The keys are stored in one place for all programs.
 - **Offer RFCOMM services** that other devices can find (SDP), and **GATT services**. One of the programs answers for all of them, and another takes over when it goes.
+- **Be a GATT client**: connect to another device's GATT server, read what it has, and read, write and subscribe.
 - **Work without root**, for the members of one group, through a small helper.
 
 It can be used from C, and from Python, Lua, Go, Rust and Node.js (see "Other languages" below). btclient, the small console client of [bt-console](https://github.com/remcovanmook/bt-console), uses it.
@@ -93,7 +94,7 @@ bts_leave(b);
 
 `make` also builds a shared library, `libbtshare.so.0`, which exports the calls of `btshare.h` and nothing else, and `btshare.pc` for pkg-config.
 
-- **Python**: [bindings/python](bindings/python/README.md). It loads the shared library; nothing is compiled.
+- **Python**: [bindings/python](bindings/python/README.md). It loads the shared library; nothing is compiled. It includes a backend for [bleak](https://github.com/hbldh/bleak), so that programs written for bleak run without bluetoothd.
 - **Lua**: [bindings/lua](bindings/lua/README.md). A Lua 5.4 module that holds the library.
 - **Go**: [bindings/go](bindings/go/README.md). A cgo package with the library compiled in.
 - **Rust**: [bindings/rust](bindings/rust/README.md). A crate with the library compiled in.

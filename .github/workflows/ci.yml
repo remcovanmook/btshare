@@ -52,7 +52,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: make check-python
+      - run: python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q bleak
+      - run: make check-python PYTHON=/tmp/venv/bin/python
       - run: nm -D --defined-only libbtshare.so.0 | grep -v " bts_" | grep -c . | grep -qx 0
 
   # the modules for other languages: each builds, and its tests that need no Bluetooth pass

@@ -7,6 +7,7 @@ PREFIX     ?= /usr/local
 LIBEXECDIR ?= $(PREFIX)/libexec
 # The group whose members may use Bluetooth without being root: it may run the helper.
 GROUP      ?= bluetooth
+PYTHON     ?= python3
 ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"'
 
 SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/item.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/gatt.c src/gattc.c src/helper.c
@@ -73,7 +74,7 @@ obj/abi: tests/abi.c include/btshare.h
 # Python: the module loads the shared library. No Bluetooth needed.
 check-python: $(SO) obj/abi
 	BTSHARE_LIB=$(CURDIR)/$(SO) BTSHARE_ABI_TOOL=$(CURDIR)/obj/abi PYTHONPATH=bindings/python \
-		python3 -m unittest discover -s bindings/python/tests -v
+		$(PYTHON) -m unittest discover -s bindings/python/tests -v
 
 # Lua: a module that holds the library.
 check-lua:

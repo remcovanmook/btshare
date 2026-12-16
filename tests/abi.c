@@ -16,6 +16,10 @@
 int main(void)
 {
 	printf("abi %d\n", BTS_ABI);
+	S(bts_gattc_chrc); F(bts_gattc_chrc, handle); F(bts_gattc_chrc, properties); F(bts_gattc_chrc, uuid); F(bts_gattc_chrc, uuid_len);
+	F(bts_gattc_chrc, service); F(bts_gattc_chrc, service_len); F(bts_gattc_chrc, service_handle); END;
+	S(bts_gatt_target); F(bts_gatt_target, address); F(bts_gatt_target, random); F(bts_gatt_target, security); F(bts_gatt_target, pair);
+	F(bts_gatt_target, connected); F(bts_gatt_target, disconnected); F(bts_gatt_target, notified); F(bts_gatt_target, user); END;
 	S(bts_events); F(bts_events, adapter); END;
 	S(bts_config); F(bts_config, name); F(bts_config, adapter); F(bts_config, events); F(bts_config, user);
 	F(bts_config, run_dir); F(bts_config, key_dir); END;

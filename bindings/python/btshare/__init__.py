@@ -24,7 +24,7 @@ import socket
 import time
 from ctypes import CFUNCTYPE, POINTER, Structure, Union, c_char_p, c_int, c_ubyte, c_uint, c_void_p
 
-__all__ = ["join", "Adapter", "Item", "Characteristic", "Device", "BtshareError", "ABI"]
+__all__ = ["join", "Adapter", "Item", "Characteristic", "Device", "GattClient", "BtshareError", "ABI"]
 
 ABI = 0  # the version of the interface these structures were written for: bts_abi()
 
@@ -125,7 +125,25 @@ class _Target(Structure):
                 ("security", c_int), ("pair", c_int), ("done", _done_cb), ("user", c_void_p)]
 
 
-_STRUCTURES = {"bts_events": _Events, "bts_config": _Config, "bts_advert": _Advert, "bts_found": _Found,
+class _GattcChrc(Structure):
+    _fields_ = [("handle", c_uint), ("properties", c_uint), ("uuid", c_ubyte * 16), ("uuid_len", c_uint),
+                ("service", c_ubyte * 16), ("service_len", c_uint), ("service_handle", c_uint)]
+
+
+_gconnected_cb = CFUNCTYPE(None, c_void_p, c_void_p, c_void_p, use_errno=True)
+_gdisconnected_cb = CFUNCTYPE(None, c_void_p, c_void_p)
+_gnotified_cb = CFUNCTYPE(None, c_void_p, c_uint, POINTER(c_ubyte), c_uint, c_void_p)
+_gread_cb = CFUNCTYPE(None, c_void_p, c_int, POINTER(c_ubyte), c_uint, c_void_p)
+_gdone_cb = CFUNCTYPE(None, c_void_p, c_int, c_void_p)
+
+
+class _GattTarget(Structure):
+    _fields_ = [("address", c_char_p), ("random", c_int), ("security", c_int), ("pair", c_int),
+                ("connected", _gconnected_cb), ("disconnected", _gdisconnected_cb), ("notified", _gnotified_cb),
+                ("user", c_void_p)]
+
+
+_STRUCTURES = {"bts_gattc_chrc": _GattcChrc, "bts_gatt_target": _GattTarget, "bts_events": _Events, "bts_config": _Config, "bts_advert": _Advert, "bts_found": _Found,
                "bts_scan": _Scan, "bts_peer": _Peer, "bts_listen": _Listen, "bts_pairing": _Pairing,
                "bts_chrc": _Chrc, "bts_gatt": _Gatt, "bts_spec": _Spec, "bts_target": _Target}
 
@@ -163,6 +181,15 @@ def _library():
     lib.bts_connect.argtypes = [c_void_p, POINTER(_Target)]
     lib.bts_disconnect.argtypes = [c_void_p, c_int]
     lib.bts_forget.argtypes = [c_void_p, c_char_p]
+    lib.bts_gatt_connect.argtypes = [c_void_p, POINTER(_GattTarget)]
+    lib.bts_gattc_table.restype = c_uint
+    lib.bts_gattc_table.argtypes = [c_void_p, POINTER(POINTER(_GattcChrc))]
+    lib.bts_gattc_mtu.restype = c_uint
+    lib.bts_gattc_mtu.argtypes = [c_void_p]
+    lib.bts_gattc_read.argtypes = [c_void_p, c_uint, _gread_cb, c_void_p]
+    lib.bts_gattc_write.argtypes = [c_void_p, c_uint, c_void_p, c_uint, c_int, _gdone_cb, c_void_p]
+    lib.bts_gattc_subscribe.argtypes = [c_void_p, c_uint, c_int, _gdone_cb, c_void_p]
+    lib.bts_gattc_close.argtypes = [c_void_p]
     lib.bts_adapter.restype = c_char_p
     lib.bts_adapter.argtypes = [c_void_p]
     lib.bts_index.argtypes = [c_void_p]
@@ -280,12 +307,156 @@ class Item:
         self.remove()
 
 
+def _uuid_str(raw, length):
+    """A UUID as people write it: all 128 bits, in lower case."""
+    b = bytes(raw[:length])
+    if length == 2:
+        return "0000%s-0000-1000-8000-00805f9b34fb" % b.hex()
+    h = b.hex()
+    return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+
+
+class RemoteCharacteristic:
+    """A characteristic of another device, as its GATT server describes it."""
+
+    def __init__(self, c):
+        self.handle = c.handle
+        self.uuid = _uuid_str(c.uuid, c.uuid_len)
+        self.service_uuid = _uuid_str(c.service, c.service_len)
+        self.service_handle = c.service_handle
+        self.properties = [name for bit, name in ((0x02, "read"), (0x04, "write-without-response"), (0x08, "write"),
+                                                  (0x10, "notify"), (0x20, "indicate")) if c.properties & bit]
+
+    def __repr__(self):
+        return "RemoteCharacteristic(%#06x, %s, %s)" % (self.handle, self.uuid, self.properties)
+
+
+class GattClient:
+    """A connection to another device's GATT server. Adapter.gatt_connect() makes one.
+
+    characteristics is what the device has. read, write and subscribe take a characteristic's
+    handle, and a function that hears how it went: status 0, the device's error code, or -1 when
+    the connection has gone. on_notify(handle, data) and on_disconnect() may be set at any time.
+    """
+
+    def __init__(self, adapter):
+        self._adapter, self._handle, self._calls, self._n = adapter, None, {}, 0
+        self.characteristics = []
+        self.on_notify = self.on_disconnect = None
+        self.address = None
+
+    def _ready(self, handle):
+        lib = _library()
+        self._handle = handle
+        table = POINTER(_GattcChrc)()
+        self.characteristics = [RemoteCharacteristic(table[i]) for i in range(lib.bts_gattc_table(handle, ctypes.byref(table)))]
+
+    @property
+    def is_connected(self):
+        return self._handle is not None
+
+    @property
+    def mtu(self):
+        return _library().bts_gattc_mtu(self._handle) if self._handle else 23
+
+    def _keep(self, cb):
+        """A C function for one answer, kept alive until it has been called."""
+        self._n += 1
+        token = self._n
+        self._calls[token] = cb
+        return token
+
+    def _check(self):
+        if not self._handle:
+            raise BtshareError(errno.ENOTCONN, "the GATT connection to %s is not there" % self.address)
+
+    def read(self, handle, done):
+        """Read a characteristic: done(data, status)."""
+        self._check()
+        token = [None]
+
+        def answer(g, status, data, length, user):
+            self._calls.pop(token[0], None)
+            done(bytes(data[:length]) if status == 0 else None, status)
+        cb = _gread_cb(answer)
+        token[0] = self._keep(cb)
+        if _library().bts_gattc_read(self._handle, handle, cb, None) < 0:
+            self._calls.pop(token[0], None)
+            raise _failed()
+
+    def _answered(self, done):
+        token = [None]
+
+        def answer(g, status, user):
+            self._calls.pop(token[0], None)
+            if done:
+                done(status)
+        cb = _gdone_cb(answer)
+        token[0] = self._keep(cb)
+        return cb, token[0]
+
+    def write(self, handle, data, done=None, with_answer=True):
+        """Write a characteristic: done(status). Without an answer it is sent and not confirmed."""
+        self._check()
+        data = bytes(data)
+        cb, token = self._answered(done)
+        if _library().bts_gattc_write(self._handle, handle, data, len(data), int(with_answer), cb, None) < 0:
+            self._calls.pop(token, None)
+            raise _failed()
+
+    def subscribe(self, handle, on=True, done=None):
+        """Ask for, or stop, a characteristic's notifications: done(status)."""
+        self._check()
+        cb, token = self._answered(done)
+        if _library().bts_gattc_subscribe(self._handle, handle, int(on), cb, None) < 0:
+            self._calls.pop(token, None)
+            raise _failed()
+
+    def close(self):
+        if self._handle:
+            _library().bts_gattc_close(self._handle)
+            self._handle = None
+            self._adapter._clients.discard(self)
+
+    # ---- for asyncio: the same, awaited. A status that is not 0 raises. ----
+
+    def _future(self):
+        import asyncio
+        return (self._adapter._loop or asyncio.get_event_loop()).create_future()
+
+    @staticmethod
+    def _settle(future, status, value=None):
+        if future.done():
+            return
+        if status == 0:
+            future.set_result(value)
+        else:
+            future.set_exception(BtshareError(errno.EIO if status > 0 else errno.ENOTCONN,
+                                              "the device refused (ATT error %#04x)" % status if status > 0 else "the connection has gone"))
+
+    async def read_async(self, handle):
+        f = self._future()
+        self.read(handle, lambda data, status: self._settle(f, status, data))
+        return await f
+
+    async def write_async(self, handle, data, with_answer=True):
+        f = self._future()
+        self.write(handle, data, lambda status: self._settle(f, status), with_answer)
+        return await f
+
+    async def subscribe_async(self, handle, on=True):
+        f = self._future()
+        self.subscribe(handle, on, lambda status: self._settle(f, status))
+        return await f
+
+
 class Adapter:
     """An adapter that this program has joined. Use join() to make one."""
 
     def __init__(self, name, adapter=None, on_adapter=None, run_dir=None, key_dir=None):
         lib = _library()
         self._items, self._pending, self._loop = set(), {}, None
+        self._clients = set()
         self._on_adapter = on_adapter
         self._adapter_cb = _adapter_cb(self._adapter_event)
         self._events = _Events(self._adapter_cb)
@@ -355,6 +526,9 @@ class Adapter:
                 item._handle = None
             self._items.clear()
             self._pending.clear()
+            for client in self._clients:
+                client._handle = None
+            self._clients.clear()
 
     def __enter__(self):
         return self
@@ -524,6 +698,42 @@ class Adapter:
             else:
                 future.set_result(sock)
         self.connect(address, done, **how)
+        return await future
+
+    def gatt_connect(self, address, done, encrypted=False, pair=False, random=False, on_notify=None, on_disconnect=None):
+        """Connect to a device's GATT server and read what it has. done(client, error): a GattClient, or None and a BtshareError."""
+        client = GattClient(self)
+        client.address, client.on_notify, client.on_disconnect = address, on_notify, on_disconnect
+
+        def connected(b, g, user):
+            if not g:
+                self._clients.discard(client)
+                done(None, _failed())
+                return
+            client._ready(g)
+            done(client, None)
+
+        def disconnected(g, user):
+            client._handle = None
+            self._clients.discard(client)
+            if client.on_disconnect:
+                client.on_disconnect()
+
+        def notified(g, handle, data, length, user):
+            if client.on_notify:
+                client.on_notify(handle, bytes(data[:length]))
+        client._cbs = (_gconnected_cb(connected), _gdisconnected_cb(disconnected), _gnotified_cb(notified))
+        target = _GattTarget(address.encode(), int(random), 1 if encrypted else 0, int(pair), *client._cbs, None)
+        self._clients.add(client)  # alive until it has ended, whatever the program keeps
+        if _library().bts_gatt_connect(self._handle, ctypes.byref(target)) < 0:
+            self._clients.discard(client)
+            raise _failed()
+
+    async def gatt_connect_async(self, address, **how):
+        """gatt_connect(), for asyncio: await the GattClient. Call attach() first."""
+        import asyncio
+        future = (self._loop or asyncio.get_event_loop()).create_future()
+        self.gatt_connect(address, lambda client, error: future.set_exception(error) if error else future.set_result(client), **how)
         return await future
 
     def forget(self, address):

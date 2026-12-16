@@ -168,6 +168,36 @@ pub struct bts_target {
     pub user: *mut c_void,
 }
 
+/// A characteristic of another device, from the GATT client. The crate has no safe type for the
+/// GATT client yet.
+#[repr(C)]
+pub struct bts_gattc_chrc {
+    pub handle: c_uint,
+    pub properties: c_uint,
+    pub uuid: [u8; 16],
+    pub uuid_len: c_uint,
+    pub service: [u8; 16],
+    pub service_len: c_uint,
+    pub service_handle: c_uint,
+}
+
+#[repr(C)]
+pub struct bts_gattc {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct bts_gatt_target {
+    pub address: *const c_char,
+    pub random: c_int,
+    pub security: c_int,
+    pub pair: c_int,
+    pub connected: Option<unsafe extern "C" fn(*mut bts, *mut bts_gattc, *mut c_void)>,
+    pub disconnected: Option<unsafe extern "C" fn(*mut bts_gattc, *mut c_void)>,
+    pub notified: Option<unsafe extern "C" fn(*mut bts_gattc, c_uint, *const u8, c_uint, *mut c_void)>,
+    pub user: *mut c_void,
+}
+
 #[repr(C)]
 pub struct pollfd {
     pub fd: c_int,

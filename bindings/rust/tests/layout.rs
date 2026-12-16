@@ -8,6 +8,8 @@ fn ours() -> Vec<(&'static str, usize, Vec<(&'static str, usize)>)> {
         ($t:ident, $($f:ident),*) => { (stringify!($t), size_of::<$t>(), vec![$((stringify!($f), offset_of!($t, $f))),*]) };
     }
     vec![
+        s!(bts_gattc_chrc, handle, properties, uuid, uuid_len, service, service_len, service_handle),
+        s!(bts_gatt_target, address, random, security, pair, connected, disconnected, notified, user),
         s!(bts_events, adapter),
         s!(bts_config, name, adapter, events, user, run_dir, key_dir),
         s!(bts_advert, data, data_len, scan_rsp, scan_rsp_len, connectable, discoverable, min_ms, max_ms),

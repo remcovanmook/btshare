@@ -115,6 +115,28 @@ With the helper installed setuid root for the test user's group:
 - the user's program advertised and was heard, and came back after a device had connected
 - a root program advertised beside it and was killed; the user's next join removed its claim and its advertisement
 
+## The GATT client
+
+With the `btshare` tool, against the `btconsole serve` on the second adapter, whose GATT server has four services:
+
+- the client read the whole table: four services and nine characteristics, with packets of 247 bytes
+- it read every readable characteristic; the one that asks for encryption was refused with the device's error code
+- with a pairing first: that characteristic was read, and a subscription brought the box's console as notifications, down to its login prompt
+- again without pairing: the stored key was used
+- a second program that asked to be GATT client of the same device was told that another program has the channel
+
+One attempt against another machine, whose GATT server is bluetoothd, ended before the services were read. The cause was not looked for.
+
+## The bleak backend
+
+With bleak 0.22.3 and no bluetoothd running, through bleak's own interface:
+
+- `BleakScanner.discover` with a service UUID found the four boxes with their names; without a filter and only listening it found 23 devices, 15 of them with manufacturer data
+- `BleakScanner.find_device_by_address` found the box
+- `BleakClient` connected, listed four services, and read the device name
+- a characteristic that asks for encryption raised a `BleakError`
+- with a pairing: it read that characteristic, `start_notify` and `write_gatt_char` brought the box's login prompt as notifications, and `unpair` and `disconnect` worked, with the disconnected callback called
+
 ## btclient
 
 btclient uses the library to join, scan and pair. Its tests are in bt-console's `btclient/README.md`. They include a pairing straight after a scan, which is the case that showed the lost first request most clearly.

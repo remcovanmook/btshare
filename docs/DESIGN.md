@@ -265,9 +265,20 @@ The library starts no threads and does not block for long. `bts_fd` gives one fi
 
 `bts_events` holds the function for what no single item covers: the adapter has gone or come back, or was switched off or on.
 
+### A GATT client
+
+`bts_gatt_connect` connects to another device's GATT server. It is a connection like any other, over the GATT channel, with the same options: encryption, and a pairing first. When the channel is open the library asks the device what it has: its services, their characteristics, and for each characteristic that can notify the descriptor through which a client subscribes. Then it gives the program the client, with that table.
+
+`bts_gattc_read`, `bts_gattc_write` and `bts_gattc_subscribe` take a characteristic's handle. The protocol allows one request at a time, so the library queues them and answers each through the function given with it. A value that does not fit in one answer is read in parts. Notifications go to the function named at the connection.
+
+The kernel gives the GATT channel to one program for each device, so two programs cannot both be GATT clients of the same device. The second is told so.
+
+On top of this, the Python module has a backend for bleak, the library that most Python programs for Bluetooth devices use. A program that uses bleak can name this backend and then runs without bluetoothd.
+
 ### What the interface leaves out
 
-- **A GATT client.** `bts_connect` gives the raw GATT channel. Discovering services and reading characteristics is a layer above. The kernel gives the GATT channel to one program per device, so two programs cannot both be GATT clients of the same device.
+- **Descriptors of another device's characteristics**, apart from the one a subscription goes through, and writes that are longer than one packet.
+
 - **Changing settings** such as the adapter's name. These are one per adapter, and the rules say to leave them alone.
 - **Pairings that a person confirms.** Every pairing is "just works".
 
@@ -283,7 +294,7 @@ There are modules for five languages in `bindings/`. Each has the same calls as 
 
 | Language | How it gets the library | A channel is |
 |---|---|---|
-| Python | It loads the shared library. Nothing is compiled. | a Python socket |
+| Python | It loads the shared library. Nothing is compiled. It also has the GATT client and a backend for bleak. | a Python socket |
 | Lua 5.4 | A C module that holds the library. | a file descriptor, with `read`, `write` and `close` |
 | Go | The C sources are compiled in through cgo. | an `*os.File` |
 | Rust | The crate's build compiles the C sources in. | an `OwnedFd` |
@@ -322,7 +333,8 @@ Not built:
 - **The other messages on the peer socket**: telling the other programs that keys changed, asking before a change that affects everyone, and status. Programs load the keys before each connection, so the first is not needed for that.
 - **The GATT database hash and "robust caching".** A device that remembers handles across connections is told of a change only while it is connected.
 - **GATT indications**, and long writes in parts.
-- **A GATT client**, and scanning for classic Bluetooth devices.
+- **The GATT client in the modules for Lua, Go, Rust and Node.** It is in the C library and in the Python module.
+- **Scanning for classic Bluetooth devices.**
 
 Not tested:
 
