@@ -44,7 +44,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - run: make fuzz FUZZ_SECONDS=20
+      - run: make -j4 fuzz FUZZ_SECONDS=20
 
   # the library without the kinds of item a small program leaves out: it must still compile and link
   small:

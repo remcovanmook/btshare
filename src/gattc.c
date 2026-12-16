@@ -136,7 +136,7 @@ static void discovered(struct bts_gattc *g, const uint8_t *p, size_t n, int err)
 		next_phase(g);
 		return;
 	}
-	if (err || !each) {
+	if (err || each < 2) {	/* an entry starts with a handle: one shorter than that is none, and would be read past the packet */
 		next_phase(g);
 		return;
 	}

@@ -67,16 +67,18 @@ obj/fuzz_%: tests/fuzz_%.c tests/fuzz.h $(SRC) src/internal.h include/btshare.h
 	$(FUZZ_CC) $(WARN) -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"' -o $@ $< $(filter-out src/$*.c,$(SRC))
 
-fuzz: $(FUZZ_TARGETS:%=obj/fuzz_%)
-	@for t in $(FUZZ_TARGETS); do \
-		mkdir -p obj/corpus/$$t; \
-		if obj/fuzz_$$t -max_total_time=$(FUZZ_SECONDS) -use_value_profile=1 -max_len=2048 -artifact_prefix=obj/ \
-			obj/corpus/$$t tests/corpus/$$t >obj/fuzz_$$t.log 2>&1; then \
-			echo "ok: fuzz $$t: `grep -o 'Done [0-9]* runs' obj/fuzz_$$t.log`"; \
-		else \
-			tail -60 obj/fuzz_$$t.log; echo "FAIL: fuzz $$t"; exit 1; \
-		fi; \
-	done
+# One rule for each target, so that "make -j5 fuzz" runs them at the same time: each has its own
+# log and its own directory, and uses one processor.
+fuzz: $(FUZZ_TARGETS:%=fuzz-%)
+
+fuzz-%: obj/fuzz_%
+	@mkdir -p obj/corpus/$*
+	@if obj/fuzz_$* -max_total_time=$(FUZZ_SECONDS) -use_value_profile=1 -max_len=2048 -artifact_prefix=obj/ \
+		obj/corpus/$* tests/corpus/$* >obj/fuzz_$*.log 2>&1; then \
+		echo "ok: fuzz $*: `grep -o 'Done [0-9]* runs' obj/fuzz_$*.log`"; \
+	else \
+		tail -60 obj/fuzz_$*.log; echo "FAIL: fuzz $*"; exit 1; \
+	fi
 
 # The library as a small program takes it: without the kinds of item it leaves out. Two sets: what
 # btclient uses (join, scan, pairing, connections), and the least there is (join and connections).

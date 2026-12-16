@@ -4,15 +4,17 @@ Two kinds of test exist.
 
 **Tests that need no Bluetooth** run on every push and pull request (`.github/workflows/ci.yml`), and locally with `make check` and the other `check-` targets. They cover claims, key files, the choice of an advertising slot, the scan filter, the layout of the header's structures as each module describes them, and calls that cannot work.
 
-**Fuzz targets** give made-up bytes to the code that takes bytes from a device, with the address and undefined-behaviour sanitizers watching. There is one for the SDP server, one for the GATT server, one for the GATT client, one for the advertisements that a scan is given, and one for key files. `make fuzz` runs each for 30 seconds, or for `FUZZ_SECONDS`, and needs clang. CI runs each for 20 seconds on every push and pull request. Examples of input are in `tests/corpus`. The section "Fuzzing" below says what they found and what they do not reach.
+**Fuzz targets** give made-up bytes to the code that takes bytes from a device, with the address and undefined-behaviour sanitizers watching. There is one for the SDP server, one for the GATT server, one for the GATT client, one for the advertisements that a scan is given, and one for key files. `make fuzz` runs each for 30 seconds, or for `FUZZ_SECONDS`, and needs clang; `make -j5 fuzz` runs them at the same time. CI runs each for 20 seconds on every push and pull request. Examples of input are in `tests/corpus`. The section "Fuzzing" below says what they found and what they do not reach.
 
 **Tests on a real adapter** were made by hand. This document records them: what was done and what happened. They are not repeated automatically, so a later change can break something here without CI noticing.
 
 ## Fuzzing
 
-On an x86-64 machine with clang 21, every target ran for four minutes after the last change to the code.
+On an x86-64 machine with clang 21, all five targets ran for four minutes at the same time after the last change to the code, and found nothing more. Before that they found two things.
 
 The first run of the GATT server's target found a write beyond a buffer on the stack, within seconds. A Prepare Write is answered with the packet itself, and the answer was made in a buffer of 247 bytes, the largest packet that the server agrees to. But the kernel passes whatever the channel takes, which is 672 bytes by default, so a device could send up to 517 bytes and have up to 270 of them written past the buffer. That needed no pairing, only a characteristic that can be written. The server now refuses every packet that is longer than the size agreed on. The input that found it is kept in `tests/corpus/gatt`.
+
+A four-minute run of the GATT client's target found a read of one byte beyond the packet. While the client reads a device's table, the device says how long each entry of its answer is. With entries of one byte, the second byte of the last entry's handle was read from behind the packet. An answer with entries shorter than a handle now counts as the end of that part of the table. The input is kept in `tests/corpus/gattc`.
 
 The targets do not reach everything:
 
