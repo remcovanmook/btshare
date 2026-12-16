@@ -1,14 +1,19 @@
 # Sharing a Bluetooth adapter without a daemon
 
-This is a draft. It describes how several programs can use one Bluetooth adapter on Linux at the same time, with no bluetoothd, no D-Bus and no other program in charge. The kernel does most of the work already. What is missing is a set of rules, because the kernel's interfaces let any program undo what another one did, and a place where the programs can see each other's claims. That place is a directory in `/run`.
+This document describes how several programs can use one Bluetooth adapter on Linux at the same time, with no bluetoothd, no D-Bus and no other program in charge, and how the btshare library does it.
 
-The document has three parts:
+The kernel does most of the work already. Two things are missing. One is a set of rules, because the kernel's interfaces let any program undo what another one did. The other is a place where the programs can see each other's claims. That place is a directory in `/run`.
 
-- **What the kernel does.** Each statement there was tested with two or three programs on one adapter. The test setup is at the end.
-- **The rules.** They follow from the test results.
-- **Coordination through `/run`** and **the library's interface.** These began as a design and are now built and tested, except where a section says otherwise. "Open points" lists what is missing.
+The document has these parts:
 
-The intention is that a program gets all of this from a library, and does not implement the rules itself.
+- **What the kernel does.** How the kernel behaves when several programs use one adapter. Every statement there comes from a test.
+- **The rules** that follow from it.
+- **Who may use Bluetooth**, and how that is arranged without root.
+- **Coordination through `/run`**: the claims, and the two jobs that one program does for all.
+- **The library's interface**, and the modules for other languages.
+- **What this does not solve**, and **limits**: what is not built, not tested, or still to decide.
+
+A program gets all of this from the library, and does not implement the rules itself. [TESTING.md](TESTING.md) says how each part was tested.
 
 ## What the kernel does
 
@@ -36,19 +41,18 @@ The intention is that a program gets all of this from a library, and does not im
 | The list of slots in use | It cannot be relied on. The kernel leaves out every slot whose number is higher than the count of slots in use: a single advertisement in slot 2 is on air and not in the list. |
 | The number of slots | The kernel said four for the test adapter. The adapter itself refused the fourth advertisement. The kernel accepted it all the same and reported nothing. |
 | Connectable | If the adapter's "connectable" setting is on, every advertisement is connectable, also one that was added as not connectable. |
-| Scan filters (advertisement monitors) | Each program can add its own. Any program can remove another's. A filter outlives the program that added it. |
+| Whose a scan filter is | Each program can add its own filters (the kernel calls them advertisement monitors). Any program can remove another's. A filter outlives the program that added it. |
 | Settings | Power, bondable, connectable and the rest are one set for the adapter. Any program can change them. The others are told. |
 | Keys | A program cannot add one key. It can only load a whole list, which replaces what the kernel had. Loading does not disturb a link that is up. |
-| Power off | Any program can switch the adapter off. The others are told. The kernel keeps the keys. |
+| Power off | Any program can switch the adapter off. The others are told. The kernel keeps the keys, and removes every advertisement. |
 | Disconnect | A disconnect through the management socket closes every program's channels to that device. |
 | Pairing | Every program receives the request to confirm a pairing, and the kernel accepts the answer from any of them. Every program also receives the new keys. |
 | GATT server | The kernel accepts several listeners on the ATT channel. Every new connection goes to the program that started listening last, whatever address it listens on. When that one closes, connections go to the one before it. |
 | Advertising after a connection | A device that connects through an advertisement ends it. The kernel does not start it again after the disconnect (it tries to start slot 0 instead), and no event reports this. The slot still exists, and adding the advertisement again starts it, also while the device is still connected. |
-| Power off | The kernel removes every advertisement and tells the programs. |
 
-### Not the kernel's doing, but met in every test
+### A first request that is lost
 
-A device can lose the first request on a new link. It happened to channel requests, to pairings and to GATT requests, in both directions between the two adapters of the test machine. The box in the tests (Linux 6.1, a USB adapter) did so nearly every time for a channel without encryption: its kernel logged "ACL packet for unknown connection handle" and never answered. The link is up then, and the program that asked waits until the kernel gives up, which takes far longer than anyone would wait. A second request on the same link is answered at once. A request for an encrypted channel was not lost, because the link is encrypted first and that takes long enough.
+This is not the kernel's way of sharing, but it was met in every test. A device can lose the first request on a new link. It happened to channel requests, to pairings and to GATT requests, in both directions between the two adapters of the test machine. The box in the tests (Linux 6.1, a USB adapter) did so nearly every time for a channel without encryption: its kernel logged "ACL packet for unknown connection handle" and never answered. The link is up then, and the program that asked waits until the kernel gives up, which takes far longer than anyone would wait. A second request on the same link is answered at once. A request for an encrypted channel was not lost, because the link is encrypted first and that takes long enough.
 
 What is lost is the packet that arrives as the link comes up: the receiving kernel gets it before it knows of the link. When the link was brought up first and the request sent a fifth of a second later, nothing was lost: a pairing straight after a scan, which had failed three times in a row before, worked at once.
 
@@ -179,7 +183,7 @@ A program that only connects out does not need a socket. It follows the rules an
 
 ## The library's interface
 
-This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with `bts_forget` and the two for the event loop.
+A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with `bts_forget` and the two for the event loop.
 
 ```c
 struct bts;        /* an adapter that this program has joined */
@@ -257,9 +261,9 @@ A target can ask for a pairing first. The library then takes the pairing claim, 
 
 ### The event loop
 
-The library starts no threads and never blocks. `bts_fd` gives one file descriptor that the program adds to its own poll loop. When it is readable, the program calls `bts_dispatch`, and the library calls the program's functions from there.
+The library starts no threads and does not block for long. `bts_fd` gives one file descriptor that the program adds to its own poll loop. When it is readable, the program calls `bts_dispatch`, and the library calls the program's functions from there.
 
-`bts_events` holds the functions for things that no single item covers: the adapter has gone or come back, and the keys have changed.
+`bts_events` holds the function for what no single item covers: the adapter has gone or come back, or was switched off or on.
 
 ### What the interface leaves out
 
@@ -271,6 +275,24 @@ The library starts no threads and never blocks. `bts_fd` gives one file descript
 
 A small program can build the library without the kinds of item it does not use (`BTS_NO_ADVERT`, `BTS_NO_SCAN`, `BTS_NO_LISTEN`, `BTS_NO_PAIRING`, `BTS_NO_GATT`). btclient does: it joins, scans, pairs and connects, and takes about 20 KB of the library.
 
+## Other languages
+
+`make` also builds a shared library, `libbtshare.so.0`. It exports the calls of `btshare.h` and nothing else. `bts_abi()` gives the version of the interface, which is also the number in the library's name. It goes up when a structure or a call changes so that an older program would no longer fit.
+
+There are modules for five languages in `bindings/`. Each has the same calls as the C interface, in the way of its language, and a README.
+
+| Language | How it gets the library | A channel is |
+|---|---|---|
+| Python | It loads the shared library. Nothing is compiled. | a Python socket |
+| Lua 5.4 | A C module that holds the library. | a file descriptor, with `read`, `write` and `close` |
+| Go | The C sources are compiled in through cgo. | an `*os.File` |
+| Rust | The crate's build compiles the C sources in. | an `OwnedFd` |
+| Node.js | A native addon that holds the library, watched in Node's own event loop. | a `Channel` that emits `'data'` |
+
+A module describes the header's structures in its own way. `tests/abi.c` prints their layout as the C compiler has it, and the Python and Rust tests compare their description with that. A change in `btshare.h` that a module does not follow fails its test.
+
+None of the modules is published to a package registry. They are used from a checkout of the repository.
+
 ## What this does not solve
 
 - **A holder that crashes takes the live GATT sessions with it.** The ATT channel of a link belongs to the holder's process. A handover (above) avoids the loss; a crash cannot. In the tests a crash had one of two results:
@@ -280,7 +302,7 @@ A small program can build the library without the kinds of item it does not use 
 - **Finding a service takes a running program too.** SDP and GATT are answered by one of the programs that have something to offer. When the last of them leaves, nothing answers.
 - **A program that ignores the rules can still break the others.** The kernel does not check who a slot, a filter or a scan belongs to, and anyone who can write in the directory can publish a service.
 
-## Where btconsole and btclient stand
+## Programs that use the library
 
 **btclient** uses this library, where no bluetoothd and no `btconsole serve` has the adapter: it joins, and scans and pairs through the library. It opens the console's channel with its own sockets, which the rules allow.
 
@@ -293,7 +315,7 @@ A small program can build the library without the kinds of item it does not use 
 
 The library treats an adapter that `btconsole serve` has as it treats bluetoothd's: a join is refused.
 
-## Open points
+## Limits
 
 Not built:
 
@@ -309,6 +331,7 @@ Not tested:
 - **Adapters that filter advertisements themselves.** There the kernel passes a scan's filter on to the adapter, and it is narrower than the library's: the value is looked for at the start of a field only.
 - **macOS, iOS, Android and Windows as the device at the other end.** The device in the GATT and pairing tests was a test program on a second adapter; SDP was read with BlueZ's `sdptool` from another machine.
 - **A holder crash with a device that has another channel open**, with the library: the kernel tests showed that GATT stays dead on such a link, and the library does not disconnect it.
+- **From the modules for other languages**: a pairing window, RFCOMM, and a normal user through the helper. The C library does these and is tested for them.
 
 To decide:
 
@@ -316,103 +339,4 @@ To decide:
 - **The times.** Three seconds before a channel is asked for again, five before a pairing is. Real answers come much sooner.
 - **A bluetoothd without an SDP server.** A join is refused when a program that does not share has the adapter, and that is told by its SDP server on PSM 1. A bluetoothd set to LE only may run none.
 - **The helper as a setuid program.** It takes a number from its caller, and for two of its actions a device's address or the keys of a pairing; no file names. It has had no review by anyone else.
-
-## How the kernel's behaviour was tested
-
-A ROCK 5B+ with kernel 6.1 and two adapters. The programs under test shared a Realtek USB adapter that nothing else used. The other adapter in the same machine ran `btconsole serve` and was the device they connected to, paired with and were heard by. Each "program" was a separate management socket or L2CAP socket; a pairing was made by btclient while two other sockets listened. For the GATT listener, handover and crash tests the roles were the other way round: separate processes listened on the Realtek adapter, and a test socket on the other adapter was the device that connected. The requests in those tests were plain ATT requests without encryption.
-
-Not tested: other kernels, classic Bluetooth inquiry, extended advertising with more than four slots, and adapters with a filter in the controller.
-
-## How joining and leaving were tested
-
-On the same ROCK 5B+ and adapter, with the `btshare` tool as the program:
-
-- a join loaded a made-up key from a key file into the kernel
-- a second join under the same name was refused; one under another name worked
-- another program switched the adapter off and on: both events were reported, and the key stayed in the kernel
-- a program that was killed left its claim behind; the next program to join removed it
-- a scan filter with the claim of a program that had gone was removed from the kernel by the next join
-- the adapter's USB driver was unbound and bound again: the program was told that the adapter had gone and come back, and the key was in the kernel again
-- with another program holding the adapter on an HCI user channel, the join failed and said so
-- a join as a normal user failed and said that it needs root
-
-
-## How advertising was tested
-
-A second adapter in the same machine listened, with a scan filter so that the kernel reported every advertisement and not one per address.
-
-- two programs each added an advertisement, got slots 4 and 3, and both were heard
-- a device connected through one of them: both were heard while it was connected and after it had gone
-- another program removed all advertisements: both programs were told and both were heard again
-- another program switched the adapter off and on: both reported "down", then "up", and were heard again
-- with four programs, the fourth advertisement was reported as "down": the adapter refused it
-- a fifth program was refused, with every slot claimed
-- a program was killed: its advertisement stayed on air until the next program joined, and was gone after that
-- after the programs had left, nothing was heard
-
-## How scanning was tested
-
-- one program listened for everything and one for the service of `btconsole serve`: the first reported 22 devices in six seconds, the second the four boxes that were in range
-- a third program asked actively for the same service: it got the four boxes with their names, in six reports over thirteen seconds
-- another program switched the adapter off and on: the scans reported "down", then "up", and went on
-- the adapter's USB driver was unbound and bound: the scans reported "down" and "up", and the filter was in the kernel again with its claim
-- two listening programs were killed: their filters stayed in the kernel until the next program joined, and were gone after that
-- an ordinary user, through the helper, ran the active scan with the same result
-
-## How listening and connecting were tested
-
-The device at the other end was the `btconsole serve` on the second adapter, or a plain socket there.
-
-- two programs listened, one of them an ordinary user, and got PSMs 0x80 and 0x81; a third was refused a number that was taken
-- a device connected to both listeners and got back what it sent
-- two RFCOMM listeners got channels 1 and 2 (no device connected to them: that needs a pairing)
-- a listener accepted a connection after the adapter's USB driver had been unbound and bound
-- with a key from a pairing in the key directory and none in the kernel, a program connected to the box's console over an encrypted L2CAP channel and over RFCOMM, and got its login prompt; an ordinary user did the same
-- without the key file the connection failed, with "could not be encrypted"
-- a PSM where nothing listens was reported as refused, after four seconds: the first request was lost and the second answered
-- an address that is no device was reported as not answering, after thirty seconds
-- two programs asked for the GATT channel to one device: the second was told that another program has it, while a third program opened the console channel on the same link
-- an unencrypted channel to a plain listener: three of three connected on the second request, about four seconds each, and data went both ways
-
-## How pairing was tested
-
-The box was the `btconsole serve` on the second adapter.
-
-- a connection that asks for a pairing, with the box not in pairing mode: refused, in five seconds, and "bondable" was off again afterwards
-- with the box in pairing mode: paired, the keys stored, and the console's login prompt came over the encrypted channel
-- again: paired already, and connected
-- RFCOMM to the box with the link key that the LE pairing had brought along
-- `bts_forget`: the key file was gone, and an encrypted connection failed
-- an ordinary user did the same through the helper; the key file it caused belongs to root and the user cannot read it
-- with a pairing window open, a second program that wanted one was refused
-- a device paired with this machine through the window, on its third attempt (the first two were lost on the way), and then used an encrypted L2CAP listener and an encrypted RFCOMM listener
-- the window closed after its time, and "bondable" was off again
-
-A fault this found: the management socket delivers the events of every adapter in the machine, and the library took the other adapter's keys for its own. It looks at its own adapter's events only now.
-
-## How SDP was tested
-
-Read with BlueZ's `sdptool` from another machine.
-
-- two programs, one an ordinary user, each offered an RFCOMM service: both records were found, with their names and channels
-- the program that served was killed: within seconds the other one served, through a listener that the helper opened, and its own record was the only one left
-
-## How GATT was tested
-
-The device was a test program on the second adapter that speaks ATT.
-
-- two programs, root and an ordinary user, each offered a service: the device found both over one connection
-- it read the holder's own value and the other program's, wrote the other program's and read it back
-- it subscribed to a counter in each and got notifications from both
-- the holder left: the device stayed connected, read the other program's value on the same connection, and went on getting its notifications; it was told that the table had changed, and found one service
-- a third program came: the device was told, found its service, and read its value, passed on by a holder that is an ordinary user to an owner that is root
-- the holder was killed: the device's connection broke, the third program became the holder, and the device connected again and read its value
-
-## How the helper was tested
-
-With the helper installed setuid root for the test user's group:
-
-- a user outside the group could not join, and was told why
-- a user in the group joined, with a key loaded from a key file that the user could not read
-- the user's program advertised and was heard, and came back after a device had connected
-- a root program advertised beside it and was killed; the user's next join removed its claim and its advertisement
+- **Publishing the modules** to PyPI, crates.io, npm and the Go module proxy.

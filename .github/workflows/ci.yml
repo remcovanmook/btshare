@@ -1,6 +1,6 @@
 # The fast gate: builds and unit tests on every push to main and every pull request. A few minutes
 # end to end, on Linux runners. Nothing here needs Bluetooth: what needs an adapter is tested by
-# hand, and docs/DESIGN.md says how.
+# hand, and docs/TESTING.md says how.
 name: CI
 
 on:
