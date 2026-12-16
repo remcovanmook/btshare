@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Join and leave.
+ *
+ * A program that joins makes the adapter usable and tidy, and changes nothing else about it: it
+ * switches on what is off, loads the keys, and removes what programs that have gone left behind.
+ * It never switches anything off, since another program may be using it.
+ */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "internal.h"
+
+#define RUN_DIR		"/run/btshare"
+#define KEY_DIR		"/var/lib/btshare"
+
+/* Read Info: address (6), version, manufacturer (2), supported settings (4), current settings (4), ... */
+static int read_info(struct bts *b, unsigned index, uint8_t addr[6], uint32_t *supported, uint32_t *current)
+{
+	uint8_t info[17];
+	size_t n;
+	int st = bts_mgmt_cmd(b, index, OP_READ_INFO, NULL, 0, info, sizeof(info), &n);
+
+	if (st || n < sizeof(info))
+		return st ? st : -1;
+	memcpy(addr, info, 6);
+	if (supported)
+		*supported = info[9] | info[10] << 8 | info[11] << 16 | (uint32_t)info[12] << 24;
+	if (current)
+		*current = info[13] | info[14] << 8 | info[15] << 16 | (uint32_t)info[16] << 24;
+	return 0;
+}
+
+static int sysfs_has(int index)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "/sys/class/bluetooth/hci%d", index);
+	return access(path, F_OK) == 0;
+}
+
+/*
+ * The adapter WANT names ("hciN", an address, or NULL for the first): its index and address into
+ * B. An adapter that a program has opened on an HCI user channel is not in the kernel's list,
+ * but it is in /sys: that is how "taken" is told from "not there".
+ */
+static int find_adapter(struct bts *b, const char *want)
+{
+	uint8_t list[2 + 2 * 32], addr[6], wanted[6];
+	size_t n;
+	int i, count, by_index = -1, by_addr = 0;
+
+	if (want && !strncmp(want, "hci", 3) && want[3] >= '0' && want[3] <= '9')
+		by_index = atoi(want + 3);
+	else if (want && bts_addr_parse(want, wanted) == 0)
+		by_addr = 1;
+	else if (want) {
+		bts_fail(ENODEV, "%s: not an adapter (hci0, or its address)", want);
+		return -1;
+	}
+	if (bts_mgmt_cmd(b, HCI_DEV_NONE, OP_READ_INDEX_LIST, NULL, 0, list, sizeof(list), &n) != 0 || n < 2) {
+		bts_fail(EIO, "the kernel does not list its Bluetooth adapters");
+		return -1;
+	}
+	count = list[0] | list[1] << 8;
+	for (i = 0; i < count && 4 + 2 * (size_t)i <= n; i++) {
+		int index = list[2 + 2 * i] | list[3 + 2 * i] << 8;
+
+		if (by_index >= 0 && index != by_index)
+			continue;
+		if (read_info(b, (unsigned)index, addr, NULL, NULL) != 0 || (by_addr && memcmp(addr, wanted, 6)))
+			continue;
+		b->index = index;
+		memcpy(b->addr, addr, 6);
+		bts_addr_str(b->addr_s, addr);
+		return 0;
+	}
+	for (i = by_index >= 0 ? by_index : 0; i <= (by_index >= 0 ? by_index : 31); i++)
+		if (!by_addr && sysfs_has(i)) {
+			bts_fail(EBUSY, "another program has adapter hci%d to itself (an HCI user channel), "
+				 "or its driver is still setting it up", i);
+			return -1;
+		}
+	bts_fail(ENODEV, want ? "no adapter %s" : "no Bluetooth adapter on this machine%s", want ? want : "");
+	return -1;
+}
+
+static int set_on(struct bts *b, unsigned op, const char *what)
+{
+	uint8_t on = 1, rsp[4];
+	size_t n;
+	int st = bts_mgmt_cmd(b, (unsigned)b->index, op, &on, 1, rsp, sizeof(rsp), &n);
+
+	if (st == 0 && n == 4)
+		b->settings = rsp[0] | rsp[1] << 8 | rsp[2] << 16 | (uint32_t)rsp[3] << 24;
+	if (st == ST_PERMISSION_DENIED)
+		bts_fail(EPERM, "switching %s on needs root (CAP_NET_ADMIN)", what);
+	else if (st)
+		bts_fail(EIO, "the adapter does not switch %s on%s", what, op == OP_SET_POWERED ? " (rfkill?)" : "");
+	return st ? -1 : 0;
+}
+
+/*
+ * Make the adapter usable: the keys, then what is off and wanted, then power, which is
+ * bluetoothd's order, so that the adapter has all of it as it comes up. Only ever on.
+ */
+int bts_setup(struct bts *b)
+{
+	uint32_t supported;
+	uint8_t addr[6];
+
+	if (read_info(b, (unsigned)b->index, addr, &supported, &b->settings) != 0) {
+		bts_fail(EIO, "the kernel does not answer for adapter hci%d", b->index);
+		return -1;
+	}
+	if (bts_keys_load(b) < 0)
+		return -1;
+	/* one that the adapter has not got is not needed: an LE-only adapter has no simple pairing */
+	if ((supported & SET_SSP) && !(b->settings & SET_SSP) && set_on(b, OP_SET_SSP, "simple pairing") < 0)
+		return -1;
+	if ((supported & SET_LE) && !(b->settings & SET_LE) && set_on(b, OP_SET_LE, "LE") < 0)
+		return -1;
+	if ((supported & SET_SC) && !(b->settings & SET_SC) && set_on(b, OP_SET_SC, "Secure Connections") < 0)
+		return -1;
+	if (!(b->settings & SET_POWERED) && set_on(b, OP_SET_POWERED, "the adapter") < 0)
+		return -1;
+	return 0;
+}
+
+/* The claims in SUB whose owners have gone: FN undoes what a claim stood for, then it is removed. */
+static void sweep_dir(struct bts *b, const char *sub, void (*fn)(struct bts *b, const char *name))
+{
+	char dir[PATH_LEN], path[PATH_LEN + 256];
+	struct dirent *e;
+	DIR *d;
+	int fd;
+
+	snprintf(dir, sizeof(dir), "%s/%s", b->run, sub);
+	d = opendir(dir);
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+		fd = bts_claim_dead(path);
+		if (fd < 0)
+			continue;
+		if (fn)
+			fn(b, e->d_name);
+		bts_claim_bury(path, fd);
+	}
+	closedir(d);
+}
+
+static void drop_advert(struct bts *b, const char *name)
+{
+	uint8_t slot = (uint8_t)atoi(name);
+
+	if (slot)	/* 0 would be all of them */
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_REMOVE_ADVERTISING, &slot, 1, NULL, 0, NULL);
+}
+
+static void drop_monitor(struct bts *b, const char *name)
+{
+	unsigned h = (unsigned)atoi(name);
+	uint8_t handle[2] = { (uint8_t)h, (uint8_t)(h >> 8) };
+
+	if (h)		/* 0 would be all of them */
+		bts_mgmt_cmd(b, (unsigned)b->index, OP_REMOVE_ADV_MONITOR, handle, 2, NULL, 0, NULL);
+}
+
+/* The socket of a program that is no member any more. */
+static void drop_peers(struct bts *b)
+{
+	char dir[PATH_LEN], path[PATH_LEN + 256], member[PATH_LEN + 256];
+	struct dirent *e;
+	DIR *d;
+
+	snprintf(dir, sizeof(dir), "%s/peer", b->run);
+	d = opendir(dir);
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(member, sizeof(member), "%s/member/%s", b->run, e->d_name);
+		if (access(member, F_OK) < 0) {
+			snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+			unlink(path);
+		}
+	}
+	closedir(d);
+}
+
+/* Clean up after the programs that have gone without leaving. */
+void bts_sweep(struct bts *b)
+{
+	sweep_dir(b, "adv", drop_advert);
+	sweep_dir(b, "monitor", drop_monitor);
+	sweep_dir(b, "sdp", NULL);
+	sweep_dir(b, "gatt", NULL);
+	sweep_dir(b, "member", NULL);
+	drop_peers(b);
+}
+
+static int make_dirs(struct bts *b, const char *run_dir)
+{
+	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer" };
+	char path[PATH_LEN + 16];
+	size_t i;
+
+	if (snprintf(b->run, sizeof(b->run), "%s/%s", run_dir, b->addr_s) >= (int)sizeof(b->run)) {
+		bts_fail(ENAMETOOLONG, "%s: too long", run_dir);
+		return -1;
+	}
+	if (mkdir(run_dir, 0755) < 0 && errno != EEXIST) {
+		bts_fail(errno == EACCES ? EPERM : errno, errno == EACCES ? "%s: joining an adapter needs root" : "%s: %s",
+			 run_dir, strerror(errno));
+		return -1;
+	}
+	for (i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
+		snprintf(path, sizeof(path), "%s%s", b->run, subs[i]);
+		if (mkdir(path, 0755) < 0 && errno != EEXIST) {
+			bts_fail(errno == EACCES ? EPERM : errno, "%s: %s", path, strerror(errno));
+			return -1;
+		}
+	}
+	return 0;
+}
+
+static int name_ok(const char *s)
+{
+	size_t n = 0;
+
+	for (; s && s[n]; n++)
+		if (!(s[n] >= 'a' && s[n] <= 'z') && !(s[n] >= 'A' && s[n] <= 'Z') && !(s[n] >= '0' && s[n] <= '9') &&
+		    s[n] != '_' && s[n] != '-')
+			return 0;
+	return n >= 1 && n <= NAME_MAX_LEN;
+}
+
+struct bts *bts_join(const struct bts_config *c)
+{
+	struct epoll_event ev = { .events = EPOLLIN };
+	char dir[PATH_LEN + 16];
+	struct bts *b;
+	int e;
+
+	if (!c || !name_ok(c->name)) {
+		bts_fail(EINVAL, "a program's name: letters, digits, - and _, at most %d", NAME_MAX_LEN);
+		return NULL;
+	}
+	b = calloc(1, sizeof(*b));
+	if (!b)
+		return NULL;
+	b->mgmt = b->ep = b->member = -1;
+	b->index = -1;
+	b->events = c->events;
+	b->user = c->user;
+	strcpy(b->name, c->name);
+	if (snprintf(b->key_dir, sizeof(b->key_dir), "%s", c->key_dir ? c->key_dir : KEY_DIR) >= (int)sizeof(b->key_dir)) {
+		bts_fail(ENAMETOOLONG, "the key directory's name is too long");
+		goto fail;
+	}
+	b->mgmt = bts_mgmt_open();
+	if (b->mgmt < 0 || find_adapter(b, c->adapter) < 0 || make_dirs(b, c->run_dir ? c->run_dir : RUN_DIR) < 0)
+		goto fail;
+
+	snprintf(dir, sizeof(dir), "%s/member", b->run);
+	b->member = bts_claim(dir, b->name, b->name);
+	if (b->member < 0) {
+		if (errno == EEXIST)
+			bts_fail(EEXIST, "a program named \"%s\" has joined adapter %s already", b->name, b->addr_s);
+		else
+			bts_fail(errno == EACCES ? EPERM : errno, "%s: %s", dir, strerror(errno));
+		goto fail;
+	}
+	if (bts_setup(b) < 0)
+		goto fail;
+	bts_sweep(b);
+
+	b->ep = epoll_create1(EPOLL_CLOEXEC);
+	if (b->ep < 0 || epoll_ctl(b->ep, EPOLL_CTL_ADD, b->mgmt, &ev) < 0) {
+		bts_fail(errno, "epoll: %s", strerror(errno));
+		goto fail;
+	}
+	b->pending = 0;		/* what happened during the join is the join */
+	return b;
+fail:
+	e = errno;
+	bts_leave(b);
+	errno = e;
+	return NULL;
+}
+
+void bts_leave(struct bts *b)
+{
+	char dir[PATH_LEN + 16];
+
+	if (!b)
+		return;
+	if (b->member >= 0) {
+		snprintf(dir, sizeof(dir), "%s/member", b->run);
+		bts_release(dir, b->name, b->member);
+	}
+	if (b->ep >= 0)
+		close(b->ep);
+	if (b->mgmt >= 0)
+		close(b->mgmt);
+	free(b);
+}
+
+int bts_fd(struct bts *b)
+{
+	return b->ep;
+}
+
+const char *bts_adapter(const struct bts *b)
+{
+	return b->addr_s;
+}
+
+int bts_index(const struct bts *b)
+{
+	return b->index;
+}
+
+int bts_keys(const struct bts *b)
+{
+	return b->n_keys;
+}
+
+/*
+ * An event from the kernel that is no answer to a command. It may arrive while a command waits
+ * for its answer, so nothing is sent from here: what there is to do waits for bts_dispatch().
+ */
+void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p, size_t n)
+{
+	uint32_t now;
+
+	switch (ev) {
+	case EV_INDEX_REMOVED:
+		if ((int)index == b->index) {
+			b->index = -1;
+			b->pending |= 1u << BTS_ADAPTER_GONE;
+		}
+		break;
+	case EV_INDEX_ADDED:	/* after its driver's setup; a USB reset can give it another number */
+		if (b->index < 0 && b->n_added < (int)(sizeof(b->added) / sizeof(b->added[0])))
+			b->added[b->n_added++] = (uint16_t)index;
+		break;
+	case EV_NEW_SETTINGS:
+		if ((int)index != b->index || n < 4)
+			break;
+		now = p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+		if ((b->settings & SET_POWERED) && !(now & SET_POWERED))
+			b->pending |= 1u << BTS_ADAPTER_OFF;
+		if (!(b->settings & SET_POWERED) && (now & SET_POWERED))
+			b->pending |= 1u << BTS_ADAPTER_ON;
+		b->settings = now;
+		break;
+	}
+}
+
+int bts_dispatch(struct bts *b)
+{
+	static const enum bts_adapter_state order[] = { BTS_ADAPTER_GONE, BTS_ADAPTER_BACK, BTS_ADAPTER_OFF, BTS_ADAPTER_ON };
+	int r = bts_mgmt_read(b);
+	unsigned pending;
+	uint8_t addr[6];
+	size_t i;
+
+	/* an adapter has appeared while ours was gone: is it ours? */
+	while (b->n_added) {
+		unsigned index = b->added[--b->n_added];
+
+		if (b->index >= 0 || read_info(b, index, addr, NULL, NULL) != 0 || memcmp(addr, b->addr, 6))
+			continue;
+		b->index = (int)index;
+		b->n_added = 0;
+		bts_setup(b);
+		b->pending |= 1u << BTS_ADAPTER_BACK;
+		b->pending &= ~(1u << BTS_ADAPTER_ON);	/* the setup's own doing */
+	}
+	pending = b->pending;
+	b->pending = 0;
+	for (i = 0; i < sizeof(order) / sizeof(order[0]); i++)
+		if ((pending & 1u << order[i]) && b->events && b->events->adapter)
+			b->events->adapter(b, order[i], b->user);
+	return r;
+}
