@@ -90,6 +90,11 @@ check-rust: obj/abi
 check-node:
 	$(MAKE) -C bindings/node check
 
+# Programs written for other Bluetooth stacks, built on the library: each layer's check builds one
+# of that stack's own examples, unchanged. They fetch the stack's headers.
+check-nimble: libbtshare.a
+	$(MAKE) -C compat/nimble check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/

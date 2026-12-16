@@ -68,6 +68,14 @@ jobs:
       - run: make check-rust
       - run: make check-node NODE_INC="$(dirname "$(dirname "$(which node)")")/include/node"
 
+  # programs written for other stacks: each layer builds one of that stack's own examples, unchanged
+  compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: make check-nimble
+
   # static musl builds for other machines, with zig: a 64-bit one, 32-bit ones, and a big-endian one
   cross:
     runs-on: ubuntu-24.04
