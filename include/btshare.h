@@ -47,8 +47,9 @@ struct bts_config {
  *
  * NULL on failure, with errno set, and bts_why() says what happened:
  *   ENODEV  no such adapter
- *   EBUSY   another program has the adapter to itself (an HCI user channel), or bluetoothd or
- *           another program that does not share looks after it (it runs an SDP server)
+ *   EBUSY   another program has the adapter to itself (an HCI user channel)
+ *   EADDRINUSE  bluetoothd, or another program that does not share, looks after the adapter
+ *           (it runs an SDP server): nothing was changed
  *   EEXIST  a program of this name has joined already
  *   EPERM   not allowed: the program is not root, and may not run btshare-helper
  *   EINVAL  the name

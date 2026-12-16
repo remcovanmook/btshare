@@ -154,7 +154,7 @@ static int refuse_foreign(struct bts *b)
 {
 	if (bts_foreign(b) != 1)
 		return 0;
-	bts_fail(EBUSY, "bluetoothd, or another program that does not share it, looks after adapter hci%d", b->index);
+	bts_fail(EADDRINUSE, "bluetoothd, or another program that does not share it, looks after adapter hci%d", b->index);
 	return -1;
 }
 

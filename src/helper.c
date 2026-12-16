@@ -84,7 +84,7 @@ int bts_helper(const char *action, int index, int *count)
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
 	if (fd < 0 && WIFEXITED(status) && WEXITSTATUS(status) == 3) {
-		bts_fail(EBUSY, "bluetoothd, or another program that does not share it, looks after adapter hci%d", index);
+		bts_fail(EADDRINUSE, "bluetoothd, or another program that does not share it, looks after adapter hci%d", index);
 		return -1;
 	}
 	if (fd < 0) {
