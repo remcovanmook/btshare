@@ -55,4 +55,4 @@ On a small system the module can be part of the interpreter: compile `lbtshare.c
 
 ## Tests
 
-`make check-lua`, from the top of the repository, runs the tests that need no Bluetooth.
+`make check-lua`, from the top of the repository, runs the tests that need no Bluetooth. `examples/demo.lua` uses every part of the module against a real adapter.

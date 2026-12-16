@@ -47,4 +47,4 @@ A call that fails throws an `Error` with the library's own words and `.errno`. A
 
 ## Tests
 
-`make check-node`, from the top of the repository, runs the tests that need no Bluetooth.
+`make check-node`, from the top of the repository, runs the tests that need no Bluetooth. `examples/demo.js` uses every part of the module against a real adapter.
