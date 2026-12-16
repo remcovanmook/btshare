@@ -11,10 +11,12 @@ This is the start. The library can:
 - **Join** an adapter: switch it on, load the stored pairing keys into the kernel, and clean up after programs that exited without leaving.
 - **Add and remove advertisements.** Each program gets a slot of its own. The library keeps an advertisement on air: it adds it again after a device has connected, after another program removed it, and after the adapter was switched off and on. The program is told when its advertisement is up or down.
 - **Add and remove scans.** A scan either listens all the time or asks devices actively, which also gets their names. Any number of programs can scan at once. A program gives a filter and is told of each device once, and again when its data changes.
+- **Add and remove listeners**, on an L2CAP PSM or an RFCOMM channel. The program gets each new connection as a socket.
+- **Connect** to another device, over an L2CAP PSM, an RFCOMM channel or the GATT channel. The keys are loaded first. A request that the other device lost is made again.
 - **Leave**: remove what the program added.
 - **Work without root**, for the members of one group, through a small helper.
 
-Listening, connecting, pairing, SDP and GATT are designed but not built.
+Pairing, SDP and GATT are designed but not built. Until pairing is, an encrypted channel needs a key that another program stored.
 
 ## Building
 

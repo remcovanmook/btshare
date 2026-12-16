@@ -12,7 +12,11 @@
 #ifndef AF_BLUETOOTH
 #define AF_BLUETOOTH		31
 #endif
+#define BTPROTO_L2CAP		0
 #define BTPROTO_HCI		1
+#define BTPROTO_RFCOMM		3
+#define SOL_BLUETOOTH		274
+#define BT_SECURITY		4
 #define HCI_DEV_NONE		0xffff
 #define HCI_CHANNEL_RAW		0
 #define HCI_CHANNEL_CONTROL	3	/* the management API */
@@ -31,6 +35,25 @@ struct sockaddr_hci {
 	unsigned short hci_channel;
 };
 
+struct bt_security {
+	uint8_t level;
+	uint8_t key_size;
+};
+
+struct sockaddr_l2 {
+	sa_family_t l2_family;
+	unsigned short l2_psm;		/* little-endian */
+	uint8_t l2_bdaddr[6];
+	unsigned short l2_cid;		/* little-endian */
+	uint8_t l2_bdaddr_type;
+};
+
+struct sockaddr_rc {
+	sa_family_t rc_family;
+	uint8_t rc_bdaddr[6];
+	uint8_t rc_channel;
+};
+
 #define BDADDR_BREDR		0
 #define BDADDR_LE_PUBLIC	1
 #define BDADDR_LE_RANDOM	2
@@ -39,9 +62,11 @@ struct sockaddr_hci {
 #define OP_READ_INDEX_LIST	0x0003
 #define OP_READ_INFO		0x0004
 #define OP_SET_POWERED		0x0005
+#define OP_SET_CONNECTABLE	0x0007
 #define OP_SET_SSP		0x000b
 #define OP_SET_LE		0x000d
 #define OP_LOAD_LINK_KEYS	0x0012
+#define OP_GET_CONNECTIONS	0x0015
 #define OP_LOAD_LTKS		0x0013
 #define OP_SET_SC		0x002d
 #define OP_LOAD_IRKS		0x0030
@@ -59,6 +84,7 @@ struct sockaddr_hci {
 #define EV_INDEX_ADDED		0x0004
 #define EV_INDEX_REMOVED	0x0005
 #define EV_NEW_SETTINGS		0x0006
+#define EV_DEVICE_CONNECTED	0x000b
 #define EV_DEVICE_DISCONNECTED	0x000c
 #define EV_DEVICE_FOUND		0x0012
 #define EV_DISCOVERING		0x0013
@@ -66,6 +92,8 @@ struct sockaddr_hci {
 #define EV_ADVERTISING_REMOVED	0x0024
 
 #define SET_POWERED		(1u << 0)
+#define SET_CONNECTABLE		(1u << 1)
+#define SET_BREDR		(1u << 7)
 #define SET_SSP			(1u << 6)
 #define SET_LE			(1u << 9)
 #define SET_SC			(1u << 11)
@@ -110,6 +138,7 @@ struct bts {
 	unsigned generation;	/* counts the changes to the list of items */
 	int discovering;	/* a round of asking is under way, ours or another program's */
 	long discover_due;	/* when to try a round again */
+	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
 
@@ -127,6 +156,11 @@ struct bts_item {
 	uint32_t flags;
 	int asked, tries, again;	/* waiting for the adapter's answer; refusals in a row; add it again */
 	long due;		/* when to look at it again, 0: no need */
+	/* a listener */
+	int fd;
+	enum bts_transport transport;
+	unsigned number;
+	void (*accepted)(struct bts_item *item, int fd, const struct bts_peer *peer, void *user);
 	/* a scan */
 	int active, monitor;	/* the kernel's handle of its scan filter, 0: none */
 	uint8_t ad_type, value[31];
@@ -170,6 +204,15 @@ void bts_arm(struct bts *b);
 int bts_watch_socket(int index);
 int bts_advert_pick(unsigned max, const uint8_t *in_use, unsigned n_in_use, int (*claim)(void *ctx, unsigned slot), void *ctx);
 
+/* channel.c */
+struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l);
+void bts_listen_remove(struct bts_item *item);
+void bts_listen_work(struct bts *b);
+void bts_connect_work(struct bts *b);
+void bts_connect_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+long bts_connect_due(struct bts *b);
+void bts_connect_drop(struct bts *b);
+
 /* scan.c */
 #define REPORTS_MAX	16
 struct bts_item *bts_scan_add(struct bts *b, const struct bts_scan *s);
@@ -206,6 +249,8 @@ int bts_send_fd(int to, int fd, int count);
 int bts_read_info(struct bts *b, unsigned index, uint8_t addr[6], uint32_t *supported, uint32_t *current);
 int bts_dirs(struct bts *b, const char *run_dir, long group);
 int bts_setup(struct bts *b);
+int bts_load_keys(struct bts *b);
+int bts_set_on(struct bts *b, unsigned op, const char *what);
 void bts_sweep(struct bts *b);
 
 #endif

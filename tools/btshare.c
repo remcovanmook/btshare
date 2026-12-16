@@ -8,6 +8,11 @@
  *   btshare scan NAME ADAPTER [active] [UUID128]
  *                                 join, and print the devices heard, until interrupted;
  *                                 with a UUID only those that advertise that service
+ *   btshare listen NAME ADAPTER l2cap|rfcomm [NUMBER]
+ *                                 join, listen, and send back what each connection sends;
+ *                                 over LE with a connectable advertisement "share-NAME"
+ *   btshare connect NAME ADAPTER ADDRESS l2cap|rfcomm|gatt NUMBER [encrypted] [random]
+ *                                 join, connect, and pass lines between the terminal and the channel
  *   btshare status                who has joined which adapter, and what they have claimed
  */
 #define _GNU_SOURCE
@@ -211,8 +216,223 @@ static int status(void)
 	return 0;
 }
 
+static struct bts *joined(const char *name, const char *adapter)
+{
+	static const struct bts_events events = { .adapter = adapter_event };
+	struct bts_config c = { .name = name, .adapter = adapter, .events = &events,
+				.run_dir = getenv("BTSHARE_RUN"), .key_dir = getenv("BTSHARE_KEYS") };
+	struct bts *b = bts_join(&c);
+
+	if (!b)
+		fprintf(stderr, "btshare: %s\n", bts_why());
+	return b;
+}
+
+static int stop_fd(void)
+{
+	sigset_t set;
+
+	sigemptyset(&set);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGTERM);
+	sigprocmask(SIG_BLOCK, &set, NULL);
+	return signalfd(-1, &set, SFD_CLOEXEC);
+}
+
+static enum bts_transport transport_of(const char *s)
+{
+	return !strcmp(s, "l2cap") ? BTS_L2CAP : !strcmp(s, "rfcomm") ? BTS_RFCOMM : !strcmp(s, "gatt") ? BTS_GATT : 0;
+}
+
+#define MAX_CONNS	8
+static struct pollfd conns[2 + MAX_CONNS];
+static int n_conns;
+
+static void accepted(struct bts_item *item, int fd, const struct bts_peer *peer, void *user)
+{
+	(void)item;
+	(void)user;
+	printf("connection from %s%s\n", peer->address, n_conns == MAX_CONNS ? ": too many, closed" : "");
+	fflush(stdout);
+	if (n_conns == MAX_CONNS) {
+		close(fd);
+		return;
+	}
+	conns[2 + n_conns++] = (struct pollfd){ .fd = fd, .events = POLLIN };
+}
+
+static int cmd_listen(const char *name, const char *adapter, const char *transport, const char *number)
+{
+	struct bts *b = joined(name, adapter);
+	struct bts_spec spec = { .kind = BTS_LISTEN, .listen = { .transport = transport_of(transport),
+				 .number = number ? (unsigned)strtoul(number, NULL, 0) : 0, .accepted = accepted } };
+	struct bts_item *l;
+	char local[40], buf[512];
+	uint8_t ad[31];
+	int i;
+
+	if (!b)
+		return 1;
+	l = bts_add(b, &spec);
+	if (!l) {
+		fprintf(stderr, "btshare: %s\n", bts_why());
+		bts_leave(b);
+		return 1;
+	}
+	printf("listening on %s %s%#x\n", transport, spec.listen.transport == BTS_L2CAP ? "PSM " : "channel ", bts_number(l));
+	fflush(stdout);
+	if (spec.listen.transport == BTS_L2CAP) {	/* so that a device can connect at all */
+		struct bts_spec adv = { .kind = BTS_ADVERT, .advert = { .data = ad, .connectable = 1, .discoverable = 1,
+					.min_ms = 100, .max_ms = 150 } };
+		size_t n = (size_t)snprintf(local, sizeof(local), "share-%.19s", name);
+
+		ad[0] = (uint8_t)(n + 1);
+		ad[1] = 0x09;
+		memcpy(ad + 2, local, n);
+		adv.advert.data_len = (unsigned)n + 2;
+		if (!bts_add(b, &adv))
+			fprintf(stderr, "btshare: no advertisement: %s\n", bts_why());
+	}
+	conns[0] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
+	conns[1] = (struct pollfd){ .fd = stop_fd(), .events = POLLIN };
+	while (poll(conns, (nfds_t)(2 + n_conns), -1) >= 0 && !conns[1].revents) {
+		if (conns[0].revents && bts_dispatch(b) < 0)
+			break;
+		for (i = 2; i < 2 + n_conns; i++) {
+			ssize_t n;
+
+			if (!conns[i].revents)
+				continue;
+			n = read(conns[i].fd, buf, sizeof(buf));
+			if (n > 0 && write(conns[i].fd, buf, (size_t)n) == n)
+				continue;
+			printf("a connection has closed\n");
+			fflush(stdout);
+			bts_disconnect(b, conns[i].fd);
+			conns[i--] = conns[2 + --n_conns];
+		}
+	}
+	for (i = 2; i < 2 + n_conns; i++)
+		bts_disconnect(b, conns[i].fd);
+	bts_leave(b);
+	printf("left\n");
+	return 0;
+}
+
+static int connect_fd = -2;
+static char connect_why[200];
+
+static void connect_done(struct bts *b, int fd, void *user)
+{
+	(void)b;
+	(void)user;
+	connect_fd = fd;
+	if (fd < 0)
+		snprintf(connect_why, sizeof(connect_why), "%s", bts_why());
+}
+
+/* The whole of BUF to FD, which does not block: wait when it is full. */
+static int write_all(int fd, const char *buf, size_t n)
+{
+	struct pollfd p = { .fd = fd, .events = POLLOUT };
+	int tries = 0;
+
+	while (n) {
+		ssize_t w = write(fd, buf, n);
+
+		if (w < 0 && errno == EAGAIN && tries++ < 50) {	/* a channel can be writable and still have no credit to send with */
+			poll(&p, 1, 100);
+			usleep(100000);
+			continue;
+		}
+		if (w <= 0)
+			return -1;
+		buf += w;
+		n -= (size_t)w;
+	}
+	return 0;
+}
+
+static int cmd_connect(int argc, char **argv)
+{
+	struct bts_target t = { .address = argv[4], .transport = transport_of(argv[5]), .number = (unsigned)strtoul(argv[6], NULL, 0) };
+	struct pollfd p[3];
+	struct bts *b;
+	char buf[512];
+	int fd, i, in_open = 1;
+
+	for (i = 7; i < argc; i++) {
+		if (!strcmp(argv[i], "encrypted"))
+			t.security = BTS_SEC_ENCRYPTED;
+		else if (!strcmp(argv[i], "random"))
+			t.random = 1;
+		else
+			return 2;
+	}
+	b = joined(argv[2], argv[3]);
+	if (!b)
+		return 1;
+	t.done = connect_done;
+	if (bts_connect(b, &t) < 0) {
+		fprintf(stderr, "btshare: %s\n", bts_why());
+		bts_leave(b);
+		return 1;
+	}
+	p[0] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
+	while (connect_fd == -2 && poll(p, 1, -1) >= 0)
+		bts_dispatch(b);
+	fd = connect_fd;
+	if (fd < 0) {
+		fprintf(stderr, "btshare: %s\n", connect_why);
+		bts_leave(b);
+		return 1;
+	}
+	printf("connected to %s\n", t.address);
+	fflush(stdout);
+	p[0] = (struct pollfd){ .fd = fd, .events = POLLIN };
+	p[1] = (struct pollfd){ .fd = bts_fd(b), .events = POLLIN };
+	p[2] = (struct pollfd){ .fd = STDIN_FILENO, .events = POLLIN };
+	/* after the terminal's end, two seconds more for what the other side still sends */
+	while (poll(p, in_open ? 3 : 2, in_open ? -1 : 2000) > 0) {
+		ssize_t n;
+
+		if (p[1].revents)
+			bts_dispatch(b);
+		if (p[0].revents) {
+			n = read(fd, buf, sizeof(buf));
+			if (n <= 0) {
+				printf("the channel has closed\n");
+				break;
+			}
+			if (write(STDOUT_FILENO, buf, (size_t)n) < 0)
+				break;
+		}
+		if (in_open && p[2].revents) {
+			n = read(STDIN_FILENO, buf, sizeof(buf));
+			if (n <= 0)
+				in_open = 0;
+			else if (write_all(fd, buf, (size_t)n) < 0) {
+				fprintf(stderr, "btshare: writing to the channel: %s\n", strerror(errno));
+				break;
+			}
+		}
+	}
+	bts_disconnect(b, fd);
+	bts_leave(b);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if ((argc == 5 || argc == 6) && !strcmp(argv[1], "listen") && (transport_of(argv[4]) == BTS_L2CAP || transport_of(argv[4]) == BTS_RFCOMM))
+		return cmd_listen(argv[2], argv[3], argv[4], argc == 6 ? argv[5] : NULL);
+	if (argc >= 7 && !strcmp(argv[1], "connect") && transport_of(argv[5])) {
+		int r = cmd_connect(argc, argv);
+
+		if (r != 2)
+			return r;
+		goto usage;
+	}
 	if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "join"))
 		return join(argv[2], argc == 4 ? argv[3] : NULL, NULL, 0, 0, NULL);
 	if (argc >= 5 && argc <= 6 && !strcmp(argv[1], "advertise") && (argc == 5 || !strcmp(argv[5], "connectable")))
@@ -229,6 +449,8 @@ int main(int argc, char **argv)
 usage:
 	fprintf(stderr, "usage: btshare join NAME [hciN | ADDRESS]\n"
 			"       btshare scan NAME hciN|ADDRESS [active] [UUID128]\n"
+			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER]\n"
+			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [random]\n"
 			"       btshare advertise NAME hciN|ADDRESS LOCALNAME [connectable]\n"
 			"       btshare status\n");
 	return 2;

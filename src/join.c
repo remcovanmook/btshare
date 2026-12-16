@@ -90,7 +90,7 @@ static int find_adapter(struct bts *b, const char *want)
 	return -1;
 }
 
-static int set_on(struct bts *b, unsigned op, const char *what)
+int bts_set_on(struct bts *b, unsigned op, const char *what)
 {
 	uint8_t on = 1, rsp[4];
 	size_t n;
@@ -103,6 +103,21 @@ static int set_on(struct bts *b, unsigned op, const char *what)
 	else if (st)
 		bts_fail(EIO, "the adapter does not switch %s on%s", what, op == OP_SET_POWERED ? " (rfkill?)" : "");
 	return st ? -1 : 0;
+}
+
+/* Every stored key into the kernel: at the join, and before each connection (another program may have replaced the list). */
+int bts_load_keys(struct bts *b)
+{
+	int fd;
+
+	if (!b->helped)
+		return bts_keys_load(b);
+	/* the helper loads them: this program cannot read the key files */
+	fd = bts_helper("join", b->index, &b->n_keys);
+	if (fd < 0)
+		return -1;
+	close(fd);
+	return 0;
 }
 
 /*
@@ -118,24 +133,18 @@ int bts_setup(struct bts *b)
 		bts_fail(EIO, "the kernel does not answer for adapter hci%d", b->index);
 		return -1;
 	}
-	if (b->keys_loaded) {
+	if (b->keys_loaded)
 		b->keys_loaded = 0;	/* by the helper, a moment ago */
-	} else if (b->helped) {	/* the helper loads them: this program cannot read the key files */
-		int fd = bts_helper("join", b->index, &b->n_keys);
-
-		if (fd < 0)
-			return -1;
-		close(fd);
-	} else if (bts_keys_load(b) < 0)
+	else if (bts_load_keys(b) < 0)
 		return -1;
 	/* one that the adapter has not got is not needed: an LE-only adapter has no simple pairing */
-	if ((supported & SET_SSP) && !(b->settings & SET_SSP) && set_on(b, OP_SET_SSP, "simple pairing") < 0)
+	if ((supported & SET_SSP) && !(b->settings & SET_SSP) && bts_set_on(b, OP_SET_SSP, "simple pairing") < 0)
 		return -1;
-	if ((supported & SET_LE) && !(b->settings & SET_LE) && set_on(b, OP_SET_LE, "LE") < 0)
+	if ((supported & SET_LE) && !(b->settings & SET_LE) && bts_set_on(b, OP_SET_LE, "LE") < 0)
 		return -1;
-	if ((supported & SET_SC) && !(b->settings & SET_SC) && set_on(b, OP_SET_SC, "Secure Connections") < 0)
+	if ((supported & SET_SC) && !(b->settings & SET_SC) && bts_set_on(b, OP_SET_SC, "Secure Connections") < 0)
 		return -1;
-	if (!(b->settings & SET_POWERED) && set_on(b, OP_SET_POWERED, "the adapter") < 0)
+	if (!(b->settings & SET_POWERED) && bts_set_on(b, OP_SET_POWERED, "the adapter") < 0)
 		return -1;
 	return 0;
 }
@@ -343,6 +352,7 @@ void bts_leave(struct bts *b)
 
 	if (!b)
 		return;
+	bts_connect_drop(b);
 	while (b->items)
 		bts_remove(b->items);
 	free(b->reports);
@@ -413,6 +423,7 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 	default:
 		bts_advert_event(b, ev, p, n);
 		bts_scan_event(b, ev, p, n);
+		bts_connect_event(b, ev, p, n);
 		break;
 	}
 }
@@ -459,6 +470,8 @@ int bts_dispatch(struct bts *b)
 		}
 		bts_advert_work(b);
 		bts_scan_work(b);
+		bts_listen_work(b);
+		bts_connect_work(b);
 		bts_arm(b);
 	} while (b->pending & ~handled);
 	bts_scan_deliver(b);

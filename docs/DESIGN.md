@@ -6,7 +6,7 @@ The document has three parts:
 
 - **What the kernel does.** Each statement there was tested with two or three programs on one adapter. The test setup is at the end.
 - **The rules.** They follow from the test results.
-- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining, leaving, advertisements, scans and the helper for programs that are not root are built and tested; the rest is not.
+- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining, leaving, advertisements, scans, listeners, connections and the helper for programs that are not root are built and tested; the rest is not.
 
 The intention is that a program gets all of this from a library, and does not implement the rules itself.
 
@@ -19,7 +19,7 @@ The intention is that a program gets all of this from a library, and does not im
 | Management socket | Any number of programs can open it. Every program receives every event. |
 | Scan results | A scan started by one program reports its devices to all programs. |
 | Links | A second program can open a channel on a link that another program made. The link stays up until the last channel closes, and goes down about two seconds later. |
-| L2CAP PSMs, RFCOMM channels | Each program listens on its own. The kernel refuses a second listener on the same number. |
+| L2CAP PSMs, RFCOMM channels | Each program listens on its own. The kernel refuses a second listener on the same number. A listener goes on working after the adapter was unplugged and plugged in. Listening and connecting need no rights. |
 | SDP server (PSM 1) | The kernel refuses a second listener. |
 | GATT client | The kernel allows one program to hold the ATT channel to a given device. A second program gets "Device or resource busy". Other channels to that device still work. |
 
@@ -46,6 +46,10 @@ The intention is that a program gets all of this from a library, and does not im
 | Advertising after a connection | A device that connects through an advertisement ends it. The kernel does not start it again after the disconnect (it tries to start slot 0 instead), and no event reports this. The slot still exists, and adding the advertisement again starts it, also while the device is still connected. |
 | Power off | The kernel removes every advertisement and tells the programs. |
 
+### Not the kernel's doing, but met in every test
+
+A device can lose the first request on a new link. The box in the tests (Linux 6.1, a USB adapter) did so nearly every time for a channel without encryption: its kernel logged "ACL packet for unknown connection handle" and never answered. The link is up then, and the program that asked waits until the kernel gives up, which takes far longer than anyone would wait. A second request on the same link is answered at once. A request for an encrypted channel was not lost, because the link is encrypted first and that takes long enough.
+
 ### Not shared at all
 
 A program that opens the adapter on an HCI user channel has it to itself. The kernel's Bluetooth support cannot use the adapter until that program lets go.
@@ -70,6 +74,7 @@ A program that follows these rules can run next to any other program that follow
 10. **Keep your advertisement up yourself.** Add it again when a device has connected through it, when another program removed it, when the adapter refused it and when the adapter was switched on again. The kernel's answer to adding one says only that it noted the slot; whether the adapter took it shows in the traffic between the kernel and the adapter.
 11. **Claim your scan filters and remove only your own.** Remove them before exiting.
 12. **Close your channels; never disconnect the device.** The kernel ends the link when nobody uses it.
+13. **When a link is up and a channel's request has no answer after a few seconds, close the channel and ask again.** The request was lost on the way.
 
 ## Who may use Bluetooth
 
@@ -184,7 +189,7 @@ void        bts_leave(struct bts *b);
 struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
 void             bts_remove(struct bts_item *item);
 
-/* connect and disconnect */
+/* connect and disconnect: the target names a function that gets the socket */
 int  bts_connect(struct bts *b, const struct bts_target *target);
 void bts_disconnect(struct bts *b, int fd);
 
@@ -218,7 +223,7 @@ If the adapter is unplugged and comes back, also under another number, the libra
 |---|---|---|
 | Advertisement | The data, and whether devices may connect | Claims a slot, adds the advertisement, adds it again after a connection |
 | Scan | A filter, whether to ask devices actively, and a function to call for each device found | To listen: adds a scan filter and claims it. To ask: starts a ten-second round whenever none is running, or uses the one that is. It filters the reports itself, and gives a device to the program when it is first heard and when its data changes |
-| Listener | An L2CAP PSM or an RFCOMM channel (or "pick a free one"), the security it requires, and a function to call with each new connection | Listens, and passes each accepted socket to the program |
+| Listener | An L2CAP PSM or an RFCOMM channel (or "pick a free one"), the security it requires, and a function to call with each new connection | Listens, and passes each accepted socket to the program. For RFCOMM it switches the adapter's "connectable" setting on. Over LE the program also adds a connectable advertisement, or no device can reach the listener |
 | RFCOMM service | A listener, plus a service UUID and name | Also publishes the SDP record, and stands for the SDP server role |
 | GATT service | The services and characteristics, and functions for read and write | Publishes the description, opens the peer socket, and stands for the GATT server role |
 | Pairing window | A duration, and optionally a function that decides on each request | Takes the pairing claim, switches bondable on for that time, answers requests and stores the keys |
@@ -233,9 +238,13 @@ Whether the program is the holder of a role is not visible to it. Its read and w
 
 ### Connect and disconnect
 
-`bts_connect` opens a channel to another device and returns a socket. The target names the device, the kind of channel (an L2CAP PSM, an RFCOMM channel or the GATT channel) and the security wanted. The library loads the keys first. If the target asks for it and there is no key for the device, it pairs first, under the pairing claim.
+`bts_connect` starts opening a channel to another device. The target names the device, the kind of channel (an L2CAP PSM, an RFCOMM channel or the GATT channel), the security wanted, and a function for the result. The library loads the keys first. The result comes later, when the program runs its event loop: the channel's socket, or a failure with its reason.
+
+The result comes through a function, and not as a socket that is still connecting, so that the library can ask again when a request was lost (rule 13). The program does not see that.
 
 The socket is an ordinary kernel socket. The program reads, writes and polls it itself, and the library is not in the path of the data.
+
+Pairing as part of a connection is not built yet: a channel that wants encryption fails when there is no stored key for the device.
 
 `bts_disconnect` closes the socket. The kernel ends the link when no program has a channel on it any more. There is no call that ends a link.
 
@@ -286,6 +295,8 @@ btclient:
 - **The helper as a setuid program.** It takes one number from its caller and no file names, but it has had no review by anyone else.
 - **Adapters that filter advertisements themselves.** There the kernel passes a scan's filter on to the adapter, and it is narrower than the library's: the value is looked for at the start of a field only. Untested: the test adapter does not filter.
 - **Classic Bluetooth.** A scan finds LE devices only.
+- **The three seconds before a channel is asked for again.** A real answer comes much sooner. It is this long so that the encryption of a link is not taken for silence; a pairing that a person has to confirm will need more care.
+- **A device that connects to an RFCOMM listener.** Untested.
 
 ## How the kernel's behaviour was tested
 
@@ -328,6 +339,21 @@ A second adapter in the same machine listened, with a scan filter so that the ke
 - the adapter's USB driver was unbound and bound: the scans reported "down" and "up", and the filter was in the kernel again with its claim
 - two listening programs were killed: their filters stayed in the kernel until the next program joined, and were gone after that
 - an ordinary user, through the helper, ran the active scan with the same result
+
+## How listening and connecting were tested
+
+The device at the other end was the `btconsole serve` on the second adapter, or a plain socket there.
+
+- two programs listened, one of them an ordinary user, and got PSMs 0x80 and 0x81; a third was refused a number that was taken
+- a device connected to both listeners and got back what it sent
+- two RFCOMM listeners got channels 1 and 2 (no device connected to them: that needs a pairing)
+- a listener accepted a connection after the adapter's USB driver had been unbound and bound
+- with a key from a pairing in the key directory and none in the kernel, a program connected to the box's console over an encrypted L2CAP channel and over RFCOMM, and got its login prompt; an ordinary user did the same
+- without the key file the connection failed, with "could not be encrypted"
+- a PSM where nothing listens was reported as refused, after four seconds: the first request was lost and the second answered
+- an address that is no device was reported as not answering, after thirty seconds
+- two programs asked for the GATT channel to one device: the second was told that another program has it, while a third program opened the console channel on the same link
+- an unencrypted channel to a plain listener: three of three connected on the second request, about four seconds each, and data went both ways
 
 ## How the helper was tested
 

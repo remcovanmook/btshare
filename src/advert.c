@@ -89,7 +89,10 @@ void bts_arm(struct bts *b)
 {
 	struct itimerspec t = { 0 };
 	struct bts_item *it;
-	long first = bts_scan_due(b), now = bts_now_ms();
+	long first = bts_scan_due(b), now = bts_now_ms(), due = bts_connect_due(b);
+
+	if (due && (!first || due < first))
+		first = due;
 
 	for (it = b->items; it; it = it->next)
 		if (it->due && (!first || it->due < first))
@@ -443,6 +446,8 @@ struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec)
 		it = bts_advert_add(b, &spec->advert);
 	else if (spec && spec->kind == BTS_SCAN)
 		it = bts_scan_add(b, &spec->scan);
+	else if (spec && spec->kind == BTS_LISTEN)
+		it = bts_listen_add(b, &spec->listen);
 	else
 		bts_fail(EINVAL, "no such kind of thing to add");
 	if (it) {
@@ -467,6 +472,8 @@ void bts_remove(struct bts_item *it)
 		bts_advert_remove(it);
 	else if (it->kind == BTS_SCAN)
 		bts_scan_remove(it);
+	else if (it->kind == BTS_LISTEN)
+		bts_listen_remove(it);
 	bts_arm(it->b);
 	free(it);
 }
