@@ -433,6 +433,11 @@ void bts_leave(struct bts *b)
 	free(b);
 }
 
+int bts_abi(void)
+{
+	return BTS_ABI;
+}
+
 int bts_fd(struct bts *b)
 {
 	return b->ep;

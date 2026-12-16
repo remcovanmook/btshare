@@ -2,3 +2,6 @@ obj/
 libbtshare.a
 /btshare
 /btshare-helper
+libbtshare.so*
+btshare.pc
+__pycache__/

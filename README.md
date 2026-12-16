@@ -25,9 +25,9 @@ make
 make check
 ```
 
-`make` builds `libbtshare.a`, the `btshare` tool and `btshare-helper`. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
+`make` builds `libbtshare.a`, `libbtshare.so.0`, the `btshare` tool and `btshare-helper`. `make check` runs the tests, which need no Bluetooth adapter. The code is Linux only.
 
-Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/DESIGN.md](docs/DESIGN.md) says what was.
+Every push and pull request is built and tested on GitHub: with gcc and clang, with the address and undefined-behaviour sanitizers, with kinds of item left out (`make check-small`), the Python module (`make check-python`), and cross-compiled for five architectures. None of that needs Bluetooth. What needs an adapter is tested by hand; [docs/DESIGN.md](docs/DESIGN.md) says what was.
 
 ## Trying it
 
@@ -84,6 +84,12 @@ bts_leave(b);
 ```
 
 [include/btshare.h](include/btshare.h) documents each call.
+
+## Other languages
+
+`make` also builds a shared library, `libbtshare.so.0`, which exports the calls of `btshare.h` and nothing else, and `btshare.pc` for pkg-config.
+
+- **Python**: [bindings/python](bindings/python/README.md). It loads the shared library; nothing is compiled.
 
 ## Licence
 
