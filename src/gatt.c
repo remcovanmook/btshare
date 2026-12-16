@@ -675,6 +675,16 @@ static void att_pdu(struct bts *b, struct g_conn *c, const uint8_t *p, ssize_t n
 	int i, len = 0, size = 0, vl, at = find(g, start);
 	const struct g_attr *a;
 
+	/*
+	 * A packet longer than was agreed on. The kernel passes what the channel takes, 672 bytes,
+	 * whatever ATT's own size is, and the answers below are made in RSP: a Prepare Write is
+	 * answered with the packet itself.
+	 */
+	if (n > c->mtu) {
+		if (!(p[0] & 0x40) && p[0] != 0x1e)
+			att_error(c, p[0], start, 0x04);	/* invalid PDU */
+		return;
+	}
 	if (c->wait_id && !(p[0] & 0x40) && p[0] != 0x1e)
 		return;		/* a second request before the first was answered: not ATT */
 	switch (p[0]) {
