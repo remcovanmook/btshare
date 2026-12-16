@@ -6,7 +6,7 @@ The document has three parts:
 
 - **What the kernel does.** Each statement there was tested with two or three programs on one adapter. The test setup is at the end.
 - **The rules.** They follow from the test results.
-- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining and leaving are built and tested; the rest is not.
+- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining, leaving, advertisements and the helper for programs that are not root are built and tested; the rest is not.
 
 The intention is that a program gets all of this from a library, and does not implement the rules itself.
 
@@ -29,7 +29,10 @@ The intention is that a program gets all of this from a library, and does not im
 |---|---|
 | Starting a scan | While a scan runs, a second start is refused as busy. |
 | Stopping a scan | Any program can stop a scan that another program started. |
-| Advertising | The adapter has a small number of slots (four on the test adapter). Two programs each added an advertisement and both went on air in turn. A program that adds to a slot that is in use replaces the other program's advertisement, and the other program is not told. "Remove all" removes everyone's. |
+| Advertising | The adapter has a small number of slots. Two programs each added an advertisement and both went on air. A program that adds to a slot that is in use replaces the other program's advertisement, and the other program is not told. "Remove all" removes everyone's, and they are told. |
+| The list of slots in use | It cannot be relied on. The kernel leaves out every slot whose number is higher than the count of slots in use: a single advertisement in slot 2 is on air and not in the list. |
+| The number of slots | The kernel said four for the test adapter. The adapter itself refused the fourth advertisement. The kernel accepted it all the same and reported nothing. |
+| Connectable | If the adapter's "connectable" setting is on, every advertisement is connectable, also one that was added as not connectable. |
 | Scan filters (advertisement monitors) | Each program can add its own. Any program can remove another's. |
 | Settings | Power, bondable, connectable and the rest are one set for the adapter. Any program can change them. The others are told. |
 | Keys | A program cannot add one key. It can only load a whole list, which replaces what the kernel had. Loading does not disturb a link that is up. |
@@ -37,7 +40,8 @@ The intention is that a program gets all of this from a library, and does not im
 | Disconnect | A disconnect through the management socket closes every program's channels to that device. |
 | Pairing | Every program receives the request to confirm a pairing, and the kernel accepts the answer from any of them. Every program also receives the new keys. |
 | GATT server | The kernel accepts several listeners on the ATT channel. Every new connection goes to the program that started listening last, whatever address it listens on. When that one closes, connections go to the one before it. |
-| Advertising after a connection | On the test adapter an advertisement was gone from its slot after a device had connected through it. No event reported this. |
+| Advertising after a connection | A device that connects through an advertisement ends it. The kernel does not start it again after the disconnect (it tries to start slot 0 instead), and no event reports this. The slot still exists, and adding the advertisement again starts it, also while the device is still connected. |
+| Power off | The kernel removes every advertisement and tells the programs. |
 
 ### Not shared at all
 
@@ -59,9 +63,31 @@ A program that follows these rules can run next to any other program that follow
 6. **Take the directory's lock** while loading keys and while pairing and storing a new key. Without the lock, a load that started before a pairing ended would drop the new key from the kernel.
 7. **Answer only your own pairing.** The program that starts a pairing answers the confirmation request for that device and stores its keys. No program answers for a device it did not ask to pair with.
 8. **If a scan is refused as busy, listen to the scan that is running.** Never stop a scan that another program started.
-9. **For an advertisement, claim a free slot first** (see below). Never use "remove all". Remove your own slot before exiting. After a device has connected, check that the advertisement is still there and add it again if not.
-10. **Claim your scan filters and remove only your own.** Remove them before exiting.
-11. **Close your channels; never disconnect the device.** The kernel ends the link when nobody uses it.
+9. **For an advertisement, claim a slot first** (see below), from the highest number down. Programs that do not follow these rules start at slot 1. Never use "remove all". Remove your own slot before exiting.
+10. **Keep your advertisement up yourself.** Add it again when a device has connected through it, when another program removed it, when the adapter refused it and when the adapter was switched on again. The kernel's answer to adding one says only that it noted the slot; whether the adapter took it shows in the traffic between the kernel and the adapter.
+11. **Claim your scan filters and remove only your own.** Remove them before exiting.
+12. **Close your channels; never disconnect the device.** The kernel ends the link when nobody uses it.
+
+## Who may use Bluetooth
+
+The kernel has no "Bluetooth right" and no group for it. Tested as an ordinary user:
+
+- Connecting and listening on Bluetooth sockets needs no rights. Neither does reading an adapter's settings.
+- Everything that changes an adapter through the management socket needs the capability `CAP_NET_ADMIN`. A scan and the bondable setting were both refused. An ordinary user's socket also received no scan results.
+- `CAP_NET_ADMIN` covers the whole network: interfaces, routes, the firewall. It is far more than Bluetooth.
+
+The `bluetooth` group that some systems have is not the kernel's. It is in bluetoothd's D-Bus policy, and goes with the daemon.
+
+But the kernel checks the capability when the management socket is opened, and the socket keeps what it was given. A root process opened a socket and passed it to an ordinary user's process; that process could then change settings, scan and receive the results.
+
+So the right to use Bluetooth is made as follows:
+
+- A small program, `btshare-helper`, is installed setuid root and executable by one group. It opens the management socket, passes it to the program that ran it, and exits. It is no daemon and decides nothing. Who may run it may use Bluetooth, and nothing else of root's.
+- The helper also loads the keys. The key files stay readable by root only, so a member of the group cannot copy the keys and pretend to be this machine to the devices it is paired with.
+- The helper makes the directory in `/run` writable for its group, so that members can make their claims.
+- The library runs the helper by itself when the program is not root.
+
+A program that takes part in a pairing does see that pairing's new keys, because the kernel sends them to every management socket that may change things.
 
 ## Coordination through `/run`
 
@@ -141,7 +167,7 @@ A program that only connects out does not need a socket. It follows the rules an
 
 ## The library's interface
 
-This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses six calls. `include/btshare.h` has the ones that exist: so far `bts_join`, `bts_leave` and the two for the event loop.
+This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` has the ones that exist: so far `bts_join`, `bts_leave`, `bts_add` and `bts_remove` for advertisements, and the two for the event loop.
 
 ```c
 struct bts;        /* an adapter that this program has joined */
@@ -158,6 +184,9 @@ void             bts_remove(struct bts_item *item);
 /* connect and disconnect */
 int  bts_connect(struct bts *b, const struct bts_target *target);
 void bts_disconnect(struct bts *b, int fd);
+
+/* notify: a new value of something that was added, for the devices that asked for it */
+int  bts_notify(struct bts_item *item, const void *data, size_t length);
 
 /* the program's event loop */
 int  bts_fd(struct bts *b);
@@ -193,7 +222,11 @@ If the adapter is unplugged and comes back, also under another number, the libra
 
 Whether the program is the holder of a role is not visible to it. Its read and write functions are called in the same way in both cases.
 
-A GATT service needs one call beyond these six, to send a notification: `bts_notify(item, characteristic, data, length)`.
+**Notices.** Each thing that is added has a state: asked for, up, or down. The library keeps it up, and tells the program of each change through a function that the program gives with the item. "Down" means that it is not there now and will be tried again: the adapter is off or gone, or it refuses. An advertisement that the adapter has no room for is down, although the kernel accepted it.
+
+### Notify
+
+`bts_notify` sends a new value to the devices that subscribed to it. It is for a GATT characteristic, and for whatever else gets values of its own later.
 
 ### Connect and disconnect
 
@@ -219,7 +252,7 @@ The library starts no threads and never blocks. `bts_fd` gives one file descript
 
 - **A holder that crashes takes the live GATT sessions with it.** The ATT channel of a link belongs to the holder's process. A handover (above) avoids the loss; a crash cannot. In the tests a crash had one of two results:
   - The device had only the GATT channel open. The link went down about four seconds after the crash. The device connected again and reached the new holder.
-  - The device also had another program's channel open. The link stayed up, and GATT on it stayed dead: the device's requests got no answer from the new holder, and the device could not open the GATT channel again on that link. It works again only after the link has gone down. A new holder that took over after a crash may have to disconnect such devices, which is the one exception to rule 11.
+  - The device also had another program's channel open. The link stayed up, and GATT on it stayed dead: the device's requests got no answer from the new holder, and the device could not open the GATT channel again on that link. It works again only after the link has gone down. A new holder that took over after a crash may have to disconnect such devices, which is the one exception to rule 12.
 - **Accepting a pairing needs a running program.** A device can only pair with the machine while some program holds the `pairing` claim.
 - **A program that ignores the rules can still break the others.** The kernel does not check who a slot, a filter or a scan belongs to, and anyone who can write in the directory can publish a service.
 
@@ -231,7 +264,7 @@ btclient:
 
 - It refuses to scan and pair when an SDP server is running, on the assumption that the other program does not share. Under these rules it could do both.
 - It switches bondable off and sets the pairing capability when it starts (rule 3).
-- When a pairing attempt hangs, it disconnects the device before the next attempt (rule 11).
+- When a pairing attempt hangs, it disconnects the device before the next attempt (rule 12).
 - It keeps its keys in its own directory and takes no lock (rules 4 and 6).
 
 `btconsole serve` with its own backend:
@@ -244,10 +277,10 @@ btclient:
 ## Open points
 
 - **The shared key directory.** The library uses `/var/lib/btshare` and also reads `/var/lib/bluetooth`. The second is the obvious place for everything, but some systems start bluetoothd when they find a pairing there (the ESP32-S31 Linux image does).
-- **Advertisements on the test adapter.** Later in the tests the adapter stopped keeping advertisements at all: adding one was accepted, and the slot was empty straight after (the kernel logged "Unexpected advertising set terminated event"). Replugging the adapter did not change it. The cause is not known.
 - **The formats** of the files in `sdp/` and `gatt/`, and the messages on the peer socket.
 - **bluetoothd.** It follows none of these rules. A machine either runs bluetoothd or uses this model.
-- **Why the advertisement disappears after a connection** on the test adapter, and whether other adapters do the same.
+- **Adapters without the newer advertising commands.** The library has a path for them, and it is untested: the test adapter has the newer ones.
+- **The helper as a setuid program.** It takes one number from its caller and no file names, but it has had no review by anyone else.
 - **Whether a running scan ends by itself** when the program that started it has exited. In the test it was still running three seconds later.
 
 ## How the kernel's behaviour was tested
@@ -269,4 +302,25 @@ On the same ROCK 5B+ and adapter, with the `btshare` tool as the program:
 - with another program holding the adapter on an HCI user channel, the join failed and said so
 - a join as a normal user failed and said that it needs root
 
-Not tested: removing a dead program's advertisement. The claim was removed, but the test adapter did not keep the advertisement long enough to see it go.
+
+## How advertising was tested
+
+A second adapter in the same machine listened, with a scan filter so that the kernel reported every advertisement and not one per address.
+
+- two programs each added an advertisement, got slots 4 and 3, and both were heard
+- a device connected through one of them: both were heard while it was connected and after it had gone
+- another program removed all advertisements: both programs were told and both were heard again
+- another program switched the adapter off and on: both reported "down", then "up", and were heard again
+- with four programs, the fourth advertisement was reported as "down": the adapter refused it
+- a fifth program was refused, with every slot claimed
+- a program was killed: its advertisement stayed on air until the next program joined, and was gone after that
+- after the programs had left, nothing was heard
+
+## How the helper was tested
+
+With the helper installed setuid root for the test user's group:
+
+- a user outside the group could not join, and was told why
+- a user in the group joined, with a key loaded from a key file that the user could not read
+- the user's program advertised and was heard, and came back after a device had connected
+- a root program advertised beside it and was killed; the user's next join removed its claim and its advertisement

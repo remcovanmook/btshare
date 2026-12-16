@@ -3,6 +3,8 @@
  * btshare: a small tool around the library.
  *
  *   btshare join NAME [ADAPTER]   join the adapter and stay until interrupted
+ *   btshare advertise NAME ADAPTER LOCALNAME [connectable]
+ *                                 join, and advertise under LOCALNAME until interrupted
  *   btshare status                who has joined which adapter, and what they have claimed
  */
 #define _GNU_SOURCE
@@ -27,7 +29,16 @@ static void adapter_event(struct bts *b, enum bts_adapter_state state, void *use
 	fflush(stdout);
 }
 
-static int join(const char *name, const char *adapter)
+static void item_notice(struct bts_item *item, enum bts_item_state state, void *user)
+{
+	static const char *const what[] = { "asked for", "up", "down" };
+
+	(void)item;
+	printf("advertisement %s: %s\n", (const char *)user, what[state]);
+	fflush(stdout);
+}
+
+static int join(const char *name, const char *adapter, const char *local, int connectable)
 {
 	static const struct bts_events events = { .adapter = adapter_event };
 	struct bts_config c = { .name = name, .adapter = adapter, .events = &events,
@@ -43,6 +54,22 @@ static int join(const char *name, const char *adapter)
 	printf("joined adapter %s (hci%d) as %s; keys loaded for %d device%s\n", bts_adapter(b), bts_index(b), name,
 	       bts_keys(b), bts_keys(b) == 1 ? "" : "s");
 	fflush(stdout);
+	if (local) {
+		uint8_t ad[31];
+		size_t n = strlen(local) > 26 ? 26 : strlen(local);
+		struct bts_spec spec = { .kind = BTS_ADVERT, .notice = item_notice, .user = (void *)local,
+					 .advert = { .data = ad, .data_len = (unsigned)n + 2, .connectable = connectable,
+						     .discoverable = connectable, .min_ms = 100, .max_ms = 150 } };
+
+		ad[0] = (uint8_t)(n + 1);
+		ad[1] = 0x09;	/* the complete local name */
+		memcpy(ad + 2, local, n);
+		if (!bts_add(b, &spec)) {
+			fprintf(stderr, "btshare: %s\n", bts_why());
+			bts_leave(b);
+			return 1;
+		}
+	}
 	sigemptyset(&set);
 	sigaddset(&set, SIGINT);
 	sigaddset(&set, SIGTERM);
@@ -112,9 +139,13 @@ static int status(void)
 int main(int argc, char **argv)
 {
 	if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "join"))
-		return join(argv[2], argc == 4 ? argv[3] : NULL);
+		return join(argv[2], argc == 4 ? argv[3] : NULL, NULL, 0);
+	if (argc >= 5 && argc <= 6 && !strcmp(argv[1], "advertise") && (argc == 5 || !strcmp(argv[5], "connectable")))
+		return join(argv[2], argv[3], argv[4], argc == 6);
 	if (argc == 2 && !strcmp(argv[1], "status"))
 		return status();
-	fprintf(stderr, "usage: btshare join NAME [hciN | ADDRESS]\n       btshare status\n");
+	fprintf(stderr, "usage: btshare join NAME [hciN | ADDRESS]\n"
+			"       btshare advertise NAME hciN|ADDRESS LOCALNAME [connectable]\n"
+			"       btshare status\n");
 	return 2;
 }

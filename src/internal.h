@@ -14,7 +14,16 @@
 #endif
 #define BTPROTO_HCI		1
 #define HCI_DEV_NONE		0xffff
+#define HCI_CHANNEL_RAW		0
 #define HCI_CHANNEL_CONTROL	3	/* the management API */
+#define SOL_HCI			0
+#define HCI_FILTER		2
+
+struct hci_filter {
+	uint32_t type_mask;
+	uint32_t event_mask[2];
+	uint16_t opcode;
+};
 
 struct sockaddr_hci {
 	sa_family_t hci_family;
@@ -36,7 +45,11 @@ struct sockaddr_hci {
 #define OP_LOAD_LTKS		0x0013
 #define OP_SET_SC		0x002d
 #define OP_LOAD_IRKS		0x0030
+#define OP_READ_ADV_FEATURES	0x003d
+#define OP_ADD_ADVERTISING	0x003e
 #define OP_REMOVE_ADVERTISING	0x003f
+#define OP_ADD_EXT_ADV_PARAMS	0x0054
+#define OP_ADD_EXT_ADV_DATA	0x0055
 #define OP_REMOVE_ADV_MONITOR	0x0053
 
 #define EV_CMD_COMPLETE		0x0001
@@ -44,6 +57,8 @@ struct sockaddr_hci {
 #define EV_INDEX_ADDED		0x0004
 #define EV_INDEX_REMOVED	0x0005
 #define EV_NEW_SETTINGS		0x0006
+#define EV_DEVICE_DISCONNECTED	0x000c
+#define EV_ADVERTISING_REMOVED	0x0024
 
 #define SET_POWERED		(1u << 0)
 #define SET_SSP			(1u << 6)
@@ -52,6 +67,12 @@ struct sockaddr_hci {
 
 #define ST_INVALID_INDEX	0x11
 #define ST_PERMISSION_DENIED	0x14
+
+#define RUN_DIR			"/run/btshare"
+#define KEY_DIR			"/var/lib/btshare"
+#ifndef BTS_HELPER
+#define BTS_HELPER		"/usr/libexec/btshare-helper"
+#endif
 
 #define NAME_MAX_LEN		32
 #define DIR_LEN			160
@@ -73,6 +94,28 @@ struct bts {
 	unsigned pending;	/* events for the program, delivered by bts_dispatch(): 1 << state */
 	uint16_t added[8];	/* adapters that appeared while ours was gone, to look at */
 	int n_added;
+	struct bts_item *items;
+	int timer;		/* a timerfd: the next time an item wants attention */
+	int watch;		/* a raw HCI socket: the adapter's answers about advertising (advert.c) */
+	int adv_cmd, adv_slot, adv_enable;	/* the advertising command last sent to the adapter */
+	int keys_loaded;
+	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
+};
+
+struct bts_item {
+	struct bts *b;
+	struct bts_item *next;
+	enum bts_kind kind;
+	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);
+	void *user;
+	enum bts_item_state state, told;
+	/* an advertisement */
+	int slot, claim;
+	uint8_t data[31], scan_rsp[31];
+	unsigned data_len, scan_rsp_len, min_ms, max_ms;
+	uint32_t flags;
+	int asked, tries, again;	/* waiting for the adapter's answer; refusals in a row; add it again */
+	long due;		/* when to look at it again, 0: no need */
 };
 
 /* why.c */
@@ -85,7 +128,18 @@ int bts_claim_dead(const char *path);
 void bts_claim_bury(const char *path, int fd);
 int bts_claim_alive(const char *path);
 
+/* advert.c */
+struct bts_item *bts_advert_add(struct bts *b, const struct bts_advert *a);
+void bts_advert_remove(struct bts_item *item);
+void bts_advert_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+void bts_advert_work(struct bts *b);
+void bts_advert_again(struct bts *b);
+void bts_watch_close(struct bts *b);
+int bts_watch_socket(int index);
+int bts_advert_pick(unsigned max, const uint8_t *in_use, unsigned n_in_use, int (*claim)(void *ctx, unsigned slot), void *ctx);
+
 /* mgmt.c */
+long bts_now_ms(void);
 int bts_mgmt_open(void);
 int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, size_t len,
 		 void *rsp, size_t rsp_max, size_t *rsp_len);
@@ -101,7 +155,13 @@ void bts_addr_str(char out[18], const uint8_t addr[6]);
 int bts_addr_parse(const char *s, uint8_t addr[6]);
 int bts_hex(char c);
 
+/* helper.c */
+int bts_helper(const char *action, int index, int *count);
+int bts_send_fd(int to, int fd, int count);
+
 /* join.c */
+int bts_read_info(struct bts *b, unsigned index, uint8_t addr[6], uint32_t *supported, uint32_t *current);
+int bts_dirs(struct bts *b, const char *run_dir, long group);
 int bts_setup(struct bts *b);
 void bts_sweep(struct bts *b);
 

@@ -3,12 +3,16 @@ CC      ?= cc
 AR      ?= ar
 CFLAGS  ?= -Os -g
 WARN     = -std=gnu11 -Wall -Wextra -Wshadow -Wformat=2 -Werror
-ALL      = $(WARN) $(CFLAGS) -Iinclude
+PREFIX     ?= /usr/local
+LIBEXECDIR ?= $(PREFIX)/libexec
+# The group whose members may use Bluetooth without being root: it may run the helper.
+GROUP      ?= bluetooth
+ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"'
 
-SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c
+SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/advert.c src/helper.c
 OBJ = $(SRC:src/%.c=obj/%.o)
 
-all: libbtshare.a btshare
+all: libbtshare.a btshare btshare-helper
 
 obj/%.o: src/%.c src/internal.h include/btshare.h
 	@mkdir -p obj
@@ -20,14 +24,25 @@ libbtshare.a: $(OBJ)
 btshare: tools/btshare.c libbtshare.a
 	$(CC) $(ALL) $(LDFLAGS) -o $@ tools/btshare.c libbtshare.a
 
+btshare-helper: tools/helper.c libbtshare.a
+	$(CC) $(ALL) $(LDFLAGS) -o $@ tools/helper.c libbtshare.a
+
 obj/test_%: tests/test_%.c libbtshare.a
 	$(CC) $(ALL) $(LDFLAGS) -o $@ $< libbtshare.a
 
-check: obj/test_claim obj/test_keys
+check: obj/test_claim obj/test_keys obj/test_advert
 	obj/test_claim
 	obj/test_keys
+	obj/test_advert
+
+install: all
+	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
+	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
+	install -m 644 include/btshare.h $(DESTDIR)$(PREFIX)/include/
+	install -m 755 btshare $(DESTDIR)$(PREFIX)/bin/
+	install -m 4750 -o root -g $(GROUP) btshare-helper $(DESTDIR)$(LIBEXECDIR)/
 
 clean:
-	rm -rf obj libbtshare.a btshare
+	rm -rf obj libbtshare.a btshare btshare-helper
 
-.PHONY: all check clean
+.PHONY: all check install clean
