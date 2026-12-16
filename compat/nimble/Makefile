@@ -21,10 +21,10 @@ EX := $(I)/examples/bluetooth/nimble
 
 all: libbtshare-nimble.a
 
-$(N)/nimble:
+$(N)/nimble $(I)/components:
 	../fetch.sh
 
-obj/%.o: src/%.c | $(N)/nimble
+obj/%.o: src/%.c | $(N)/nimble $(I)/components
 	@mkdir -p obj
 	$(CC) -std=gnu11 $(CFLAGS) $(WARN) -D_GNU_SOURCE $(INC) -c $< -o $@
 
