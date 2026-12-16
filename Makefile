@@ -9,7 +9,7 @@ LIBEXECDIR ?= $(PREFIX)/libexec
 GROUP      ?= bluetooth
 ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"'
 
-SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/advert.c src/helper.c
+SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/advert.c src/scan.c src/helper.c
 OBJ = $(SRC:src/%.c=obj/%.o)
 
 all: libbtshare.a btshare btshare-helper
@@ -30,10 +30,11 @@ btshare-helper: tools/helper.c libbtshare.a
 obj/test_%: tests/test_%.c libbtshare.a
 	$(CC) $(ALL) $(LDFLAGS) -o $@ $< libbtshare.a
 
-check: obj/test_claim obj/test_keys obj/test_advert
+check: obj/test_claim obj/test_keys obj/test_advert obj/test_scan
 	obj/test_claim
 	obj/test_keys
 	obj/test_advert
+	obj/test_scan
 
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)

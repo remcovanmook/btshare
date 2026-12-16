@@ -50,6 +50,8 @@ struct sockaddr_hci {
 #define OP_REMOVE_ADVERTISING	0x003f
 #define OP_ADD_EXT_ADV_PARAMS	0x0054
 #define OP_ADD_EXT_ADV_DATA	0x0055
+#define OP_START_DISCOVERY	0x0023
+#define OP_ADD_ADV_MONITOR	0x0052
 #define OP_REMOVE_ADV_MONITOR	0x0053
 
 #define EV_CMD_COMPLETE		0x0001
@@ -58,6 +60,9 @@ struct sockaddr_hci {
 #define EV_INDEX_REMOVED	0x0005
 #define EV_NEW_SETTINGS		0x0006
 #define EV_DEVICE_DISCONNECTED	0x000c
+#define EV_DEVICE_FOUND		0x0012
+#define EV_DISCOVERING		0x0013
+#define EV_ADV_MONITOR_FOUND	0x002f
 #define EV_ADVERTISING_REMOVED	0x0024
 
 #define SET_POWERED		(1u << 0)
@@ -99,6 +104,12 @@ struct bts {
 	int watch;		/* a raw HCI socket: the adapter's answers about advertising (advert.c) */
 	int adv_cmd, adv_slot, adv_enable;	/* the advertising command last sent to the adapter */
 	int keys_loaded;
+	struct bts_report *reports;	/* a queue: REPORTS_MAX of them */
+	int n_reports;
+	unsigned report_seq;	/* counts the reports given out: an item gets each once */
+	unsigned generation;	/* counts the changes to the list of items */
+	int discovering;	/* a round of asking is under way, ours or another program's */
+	long discover_due;	/* when to try a round again */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
 
@@ -116,6 +127,26 @@ struct bts_item {
 	uint32_t flags;
 	int asked, tries, again;	/* waiting for the adapter's answer; refusals in a row; add it again */
 	long due;		/* when to look at it again, 0: no need */
+	/* a scan */
+	int active, monitor;	/* the kernel's handle of its scan filter, 0: none */
+	uint8_t ad_type, value[31];
+	unsigned value_len, repeat_ms;
+	void (*found)(struct bts_item *item, const struct bts_found *device, void *user);
+	unsigned report_gen;
+	struct {
+		uint8_t addr[7];
+		uint32_t hash[2];	/* of the two forms of its data last reported */
+		long at;	/* 0: free */
+	} seen[32];
+};
+
+/* A device that was heard, waiting for bts_dispatch() to give it to the scans. */
+struct bts_report {
+	uint8_t addr[7];
+	int8_t rssi;
+	uint32_t flags;
+	uint16_t len;
+	uint8_t data[255];
 };
 
 /* why.c */
@@ -135,15 +166,27 @@ void bts_advert_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
 void bts_advert_work(struct bts *b);
 void bts_advert_again(struct bts *b);
 void bts_watch_close(struct bts *b);
+void bts_arm(struct bts *b);
 int bts_watch_socket(int index);
 int bts_advert_pick(unsigned max, const uint8_t *in_use, unsigned n_in_use, int (*claim)(void *ctx, unsigned slot), void *ctx);
 
+/* scan.c */
+#define REPORTS_MAX	16
+struct bts_item *bts_scan_add(struct bts *b, const struct bts_scan *s);
+void bts_scan_remove(struct bts_item *item);
+void bts_scan_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n);
+void bts_scan_deliver(struct bts *b);
+void bts_scan_work(struct bts *b);
+void bts_scan_again(struct bts *b, int adapter_is_new);
+long bts_scan_due(struct bts *b);
+int bts_ad_match(const uint8_t *data, size_t len, unsigned type, const uint8_t *value, size_t value_len);
+
 /* mgmt.c */
 long bts_now_ms(void);
+int bts_mgmt_read_one(struct bts *b);
 int bts_mgmt_open(void);
 int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, size_t len,
 		 void *rsp, size_t rsp_max, size_t *rsp_len);
-int bts_mgmt_read(struct bts *b);
 void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p, size_t n);
 
 /* keys.c */

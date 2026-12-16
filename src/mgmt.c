@@ -84,7 +84,7 @@ int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, s
 	struct iovec iov[2] = { { hdr, 6 }, { (void *)data, len } };
 	struct msghdr m = { .msg_iov = iov, .msg_iovlen = len ? 2 : 1 };
 	struct pollfd p = { .fd = b->mgmt, .events = POLLIN };
-	uint8_t ev[1024];
+	uint8_t ev[2048];
 	long end = bts_now_ms() + CMD_MS, left;
 	ssize_t n;
 
@@ -121,13 +121,13 @@ int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, s
 	return -1;
 }
 
-/* What has arrived on the socket, all of it. -1 when the socket has failed. */
-int bts_mgmt_read(struct bts *b)
+/* One event from the socket, handled: 1; 0 when there is none; -1 when the socket has failed. */
+int bts_mgmt_read_one(struct bts *b)
 {
-	uint8_t ev[1024];
-	ssize_t n;
+	uint8_t ev[2048];
+	ssize_t n = packet(b, ev, sizeof(ev));
 
-	while ((n = packet(b, ev, sizeof(ev))) > 0)
+	if (n > 0)
 		bts_mgmt_event(b, ev[0] | ev[1] << 8, ev[2] | ev[3] << 8, ev + 6, (size_t)n - 6);
-	return (int)n;
+	return n > 0 ? 1 : (int)n;
 }

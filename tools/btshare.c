@@ -5,6 +5,9 @@
  *   btshare join NAME [ADAPTER]   join the adapter and stay until interrupted
  *   btshare advertise NAME ADAPTER LOCALNAME [connectable]
  *                                 join, and advertise under LOCALNAME until interrupted
+ *   btshare scan NAME ADAPTER [active] [UUID128]
+ *                                 join, and print the devices heard, until interrupted;
+ *                                 with a UUID only those that advertise that service
  *   btshare status                who has joined which adapter, and what they have claimed
  */
 #define _GNU_SOURCE
@@ -38,7 +41,58 @@ static void item_notice(struct bts_item *item, enum bts_item_state state, void *
 	fflush(stdout);
 }
 
-static int join(const char *name, const char *adapter, const char *local, int connectable)
+static void found(struct bts_item *item, const struct bts_found *d, void *user)
+{
+	char name[64] = "";
+	unsigned i;
+
+	(void)item;
+	(void)user;
+	for (i = 0; i + 1 < d->data_len && d->data[i]; i += d->data[i] + 1u)
+		if ((d->data[i + 1] == 0x08 || d->data[i + 1] == 0x09) && i + 1 + d->data[i] <= d->data_len) {
+			unsigned k, n = d->data[i] - 1u < sizeof(name) - 1 ? d->data[i] - 1u : sizeof(name) - 1;
+
+			for (k = 0; k < n; k++)	/* a device's words, on our terminal */
+				name[k] = d->data[i + 2 + k] < 0x20 || d->data[i + 2 + k] == 0x7f ? '?' : (char)d->data[i + 2 + k];
+			name[n] = 0;
+		}
+	printf("%s %s %4d dBm  %s\n", d->address, d->random ? "random" : "public", d->rssi, name);
+	fflush(stdout);
+}
+
+static void scan_notice(struct bts_item *item, enum bts_item_state state, void *user)
+{
+	static const char *const what[] = { "asked for", "up", "down" };
+
+	(void)item;
+	(void)user;
+	printf("scan: %s\n", what[state]);
+	fflush(stdout);
+}
+
+/* A 128-bit UUID as it is in an advertisement: the last byte first. */
+static int uuid_parse(const char *s, uint8_t out[16])
+{
+	int n = 0, hi = -1;
+
+	for (; *s; s++) {
+		int v = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+
+		if (*s == '-')
+			continue;
+		if (v < 0 || n == 16)
+			return -1;
+		if (hi < 0)
+			hi = v;
+		else {
+			out[15 - n++] = (uint8_t)(hi << 4 | v);
+			hi = -1;
+		}
+	}
+	return n == 16 && hi < 0 ? 0 : -1;
+}
+
+static int join(const char *name, const char *adapter, const char *local, int connectable, int scan, const char *uuid)
 {
 	static const struct bts_events events = { .adapter = adapter_event };
 	struct bts_config c = { .name = name, .adapter = adapter, .events = &events,
@@ -64,6 +118,27 @@ static int join(const char *name, const char *adapter, const char *local, int co
 		ad[0] = (uint8_t)(n + 1);
 		ad[1] = 0x09;	/* the complete local name */
 		memcpy(ad + 2, local, n);
+		if (!bts_add(b, &spec)) {
+			fprintf(stderr, "btshare: %s\n", bts_why());
+			bts_leave(b);
+			return 1;
+		}
+	}
+	if (scan) {
+		uint8_t u[16];
+		struct bts_spec spec = { .kind = BTS_SCAN, .notice = scan_notice,
+					 .scan = { .active = scan == 2, .found = found } };
+
+		if (uuid && uuid_parse(uuid, u) < 0) {
+			fprintf(stderr, "btshare: %s: not a 128-bit UUID\n", uuid);
+			bts_leave(b);
+			return 2;
+		}
+		if (uuid) {
+			spec.scan.ad_type = 0x07;	/* the complete list of 128-bit service UUIDs */
+			spec.scan.value = u;
+			spec.scan.value_len = 16;
+		}
 		if (!bts_add(b, &spec)) {
 			fprintf(stderr, "btshare: %s\n", bts_why());
 			bts_leave(b);
@@ -128,7 +203,7 @@ static int status(void)
 		printf("adapter %s\n", e->d_name);
 		list(run, e->d_name, "member", "member");
 		list(run, e->d_name, "adv", "advert");
-		list(run, e->d_name, "monitor", "filter");
+		list(run, e->d_name, "monitor", "scan");
 		list(run, e->d_name, "sdp", "sdp");
 		list(run, e->d_name, "gatt", "gatt");
 	}
@@ -139,12 +214,21 @@ static int status(void)
 int main(int argc, char **argv)
 {
 	if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "join"))
-		return join(argv[2], argc == 4 ? argv[3] : NULL, NULL, 0);
+		return join(argv[2], argc == 4 ? argv[3] : NULL, NULL, 0, 0, NULL);
 	if (argc >= 5 && argc <= 6 && !strcmp(argv[1], "advertise") && (argc == 5 || !strcmp(argv[5], "connectable")))
-		return join(argv[2], argv[3], argv[4], argc == 6);
+		return join(argv[2], argv[3], argv[4], argc == 6, 0, NULL);
+	if (argc >= 4 && argc <= 6 && !strcmp(argv[1], "scan")) {
+		int active = argc > 4 && !strcmp(argv[4], "active");
+
+		if (argc == 6 && !active)
+			goto usage;
+		return join(argv[2], argv[3], NULL, 0, 1 + active, argc == 6 ? argv[5] : argc == 5 && !active ? argv[4] : NULL);
+	}
 	if (argc == 2 && !strcmp(argv[1], "status"))
 		return status();
+usage:
 	fprintf(stderr, "usage: btshare join NAME [hciN | ADDRESS]\n"
+			"       btshare scan NAME hciN|ADDRESS [active] [UUID128]\n"
 			"       btshare advertise NAME hciN|ADDRESS LOCALNAME [connectable]\n"
 			"       btshare status\n");
 	return 2;

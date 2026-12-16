@@ -345,6 +345,7 @@ void bts_leave(struct bts *b)
 		return;
 	while (b->items)
 		bts_remove(b->items);
+	free(b->reports);
 	if (b->watch >= 0)
 		close(b->watch);
 	if (b->timer >= 0)
@@ -411,6 +412,7 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 		break;
 	default:
 		bts_advert_event(b, ev, p, n);
+		bts_scan_event(b, ev, p, n);
 		break;
 	}
 }
@@ -418,11 +420,15 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 int bts_dispatch(struct bts *b)
 {
 	static const enum bts_adapter_state order[] = { BTS_ADAPTER_GONE, BTS_ADAPTER_BACK, BTS_ADAPTER_OFF, BTS_ADAPTER_ON };
-	int r = bts_mgmt_read(b);
+	int r;
 	struct bts_item *it;
 	unsigned pending, handled = 0;
 	uint8_t addr[6];
 	size_t i;
+
+	/* each event by itself, so that the devices of a scan reach the program before the queue is full */
+	while ((r = bts_mgmt_read_one(b)) > 0)
+		bts_scan_deliver(b);
 
 	/* an adapter has appeared while ours was gone: is it ours? */
 	while (b->n_added) {
@@ -449,9 +455,13 @@ int bts_dispatch(struct bts *b)
 			if (fresh & (1u << BTS_ADAPTER_GONE | 1u << BTS_ADAPTER_BACK))
 				bts_watch_close(b);	/* it may have another number now */
 			bts_advert_again(b);
+			bts_scan_again(b, !!(fresh & (1u << BTS_ADAPTER_GONE | 1u << BTS_ADAPTER_BACK)));
 		}
 		bts_advert_work(b);
+		bts_scan_work(b);
+		bts_arm(b);
 	} while (b->pending & ~handled);
+	bts_scan_deliver(b);
 
 	pending = b->pending;
 	b->pending = 0;

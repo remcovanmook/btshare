@@ -4,7 +4,7 @@
  *
  * A program joins an adapter, adds what it offers, connects to other devices, and leaves. The
  * library follows the rules that make this safe next to other programs that use it
- * (docs/DESIGN.md). So far there are join and leave, and add and remove for advertisements.
+ * (docs/DESIGN.md). So far there are join and leave, and add and remove for advertisements and scans.
  *
  * The library starts no threads and does not block for long. bts_fd() is a file descriptor for
  * the program's own poll loop; when it is readable the program calls bts_dispatch(), and the
@@ -76,6 +76,7 @@ int bts_dispatch(struct bts *b);	/* 0, or -1: the management socket has failed *
  */
 enum bts_kind {
 	BTS_ADVERT = 1,
+	BTS_SCAN,
 };
 
 enum bts_item_state {
@@ -99,10 +100,43 @@ struct bts_advert {
 	unsigned min_ms, max_ms;
 };
 
+/*
+ * A scan: the devices that advertise nearby, each given to FOUND from bts_dispatch().
+ *
+ * Without ACTIVE the adapter only listens, for as long as the item exists. That costs the other
+ * devices nothing, and it does not get what a device sends only when asked: often its name.
+ * With ACTIVE the adapter asks each device, in rounds of about ten seconds that follow each
+ * other. Every program's scan uses the same rounds, and every program is given the results.
+ *
+ * The filter: only advertisements that have a field of type AD_TYPE with VALUE somewhere in it.
+ * VALUE_LEN 0: every advertisement. (The kernel does not filter: the library does.)
+ *
+ * A device is reported when it is first heard and when its data changes, and again every
+ * REPEAT_MS if that is not 0. The library remembers the last 32 devices of a scan.
+ */
+struct bts_found {
+	const char *address;	/* "AA:BB:CC:DD:EE:FF" */
+	int random;		/* a random address, not a public one: needed to connect */
+	int rssi;		/* dBm; 127: not known */
+	int connectable;
+	const unsigned char *data;	/* as it was on air: one or more of length, type, value */
+	unsigned data_len;
+};
+
+struct bts_scan {
+	int active;
+	unsigned char ad_type;
+	const void *value;
+	unsigned value_len;	/* at most 31 */
+	unsigned repeat_ms;
+	void (*found)(struct bts_item *item, const struct bts_found *device, void *user);
+};
+
 struct bts_spec {
 	enum bts_kind kind;
 	union {
 		struct bts_advert advert;
+		struct bts_scan scan;
 	};
 	void (*notice)(struct bts_item *item, enum bts_item_state state, void *user);	/* or NULL */
 	void *user;

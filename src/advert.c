@@ -84,12 +84,12 @@ static void set_state(struct bts_item *it, enum bts_item_state s)
 	it->state = s;
 }
 
-/* Wake bts_dispatch() when the first item is due. */
-static void arm(struct bts *b)
+/* Wake bts_dispatch() when the first item, or the next round of a scan, is due. */
+void bts_arm(struct bts *b)
 {
 	struct itimerspec t = { 0 };
 	struct bts_item *it;
-	long first = 0, now = bts_now_ms();
+	long first = bts_scan_due(b), now = bts_now_ms();
 
 	for (it = b->items; it; it = it->next)
 		if (it->due && (!first || it->due < first))
@@ -323,7 +323,7 @@ void bts_advert_work(struct bts *b)
 		if (it->again && (!it->due || now >= it->due))
 			advert_send(it);
 	}
-	arm(b);
+	bts_arm(b);
 }
 
 /* Add every advertisement again: the adapter is back or on, or somebody has removed them. */
@@ -337,7 +337,7 @@ void bts_advert_again(struct bts *b)
 			it->asked = 0;
 			it->due = bts_now_ms();
 		}
-	arm(b);
+	bts_arm(b);
 }
 
 /* Events from the management socket. Nothing is sent from here (join.c: bts_mgmt_event()). */
@@ -414,8 +414,9 @@ struct bts_item *bts_advert_add(struct bts *b, const struct bts_advert *a)
 	it->state = it->told = BTS_ITEM_PENDING;
 	it->next = b->items;
 	b->items = it;
+	b->generation++;
 	advert_send(it);
-	arm(b);
+	bts_arm(b);
 	return it;
 }
 
@@ -440,6 +441,8 @@ struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec)
 
 	if (spec && spec->kind == BTS_ADVERT)
 		it = bts_advert_add(b, &spec->advert);
+	else if (spec && spec->kind == BTS_SCAN)
+		it = bts_scan_add(b, &spec->scan);
 	else
 		bts_fail(EINVAL, "no such kind of thing to add");
 	if (it) {
@@ -459,9 +462,12 @@ void bts_remove(struct bts_item *it)
 		;
 	if (*at)
 		*at = it->next;
+	it->b->generation++;
 	if (it->kind == BTS_ADVERT)
 		bts_advert_remove(it);
-	arm(it->b);
+	else if (it->kind == BTS_SCAN)
+		bts_scan_remove(it);
+	bts_arm(it->b);
 	free(it);
 }
 

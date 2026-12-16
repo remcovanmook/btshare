@@ -6,7 +6,7 @@ The document has three parts:
 
 - **What the kernel does.** Each statement there was tested with two or three programs on one adapter. The test setup is at the end.
 - **The rules.** They follow from the test results.
-- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining, leaving, advertisements and the helper for programs that are not root are built and tested; the rest is not.
+- **Coordination through `/run`** and **the library's interface.** This is a design. Of it, joining, leaving, advertisements, scans and the helper for programs that are not root are built and tested; the rest is not.
 
 The intention is that a program gets all of this from a library, and does not implement the rules itself.
 
@@ -29,11 +29,14 @@ The intention is that a program gets all of this from a library, and does not im
 |---|---|
 | Starting a scan | While a scan runs, a second start is refused as busy. |
 | Stopping a scan | Any program can stop a scan that another program started. |
+| The end of a scan | A scan that a program starts ends by itself after about ten seconds. It asks each device for its scan response, which is where a device's name often is. |
+| Scan filters and what they filter | A filter keeps the adapter listening for as long as the filter exists. On an adapter that does not filter by itself, the kernel then reports every advertisement to every program, whatever the filters say: a filter that matched nothing still brought every device. Listening does not ask for scan responses, so few devices come with a name (2 of 20 in the test, against 7 of 22 in a ten-second scan). |
+| What a filter survives | A power cycle: the adapter listens again when it is on. Not the unplugging of the adapter. |
 | Advertising | The adapter has a small number of slots. Two programs each added an advertisement and both went on air. A program that adds to a slot that is in use replaces the other program's advertisement, and the other program is not told. "Remove all" removes everyone's, and they are told. |
 | The list of slots in use | It cannot be relied on. The kernel leaves out every slot whose number is higher than the count of slots in use: a single advertisement in slot 2 is on air and not in the list. |
 | The number of slots | The kernel said four for the test adapter. The adapter itself refused the fourth advertisement. The kernel accepted it all the same and reported nothing. |
 | Connectable | If the adapter's "connectable" setting is on, every advertisement is connectable, also one that was added as not connectable. |
-| Scan filters (advertisement monitors) | Each program can add its own. Any program can remove another's. |
+| Scan filters (advertisement monitors) | Each program can add its own. Any program can remove another's. A filter outlives the program that added it. |
 | Settings | Power, bondable, connectable and the rest are one set for the adapter. Any program can change them. The others are told. |
 | Keys | A program cannot add one key. It can only load a whole list, which replaces what the kernel had. Loading does not disturb a link that is up. |
 | Power off | Any program can switch the adapter off. The others are told. The kernel keeps the keys. |
@@ -62,7 +65,7 @@ A program that follows these rules can run next to any other program that follow
 5. **Load every key in the directory, never a part.** A program that needs keys in the kernel loads all of them, because a load replaces the kernel's list. It does this before each connection, because another program may have replaced the kernel's list in the meantime.
 6. **Take the directory's lock** while loading keys and while pairing and storing a new key. Without the lock, a load that started before a pairing ended would drop the new key from the kernel.
 7. **Answer only your own pairing.** The program that starts a pairing answers the confirmation request for that device and stores its keys. No program answers for a device it did not ask to pair with.
-8. **If a scan is refused as busy, listen to the scan that is running.** Never stop a scan that another program started.
+8. **If a scan is refused as busy, listen to the scan that is running.** Never stop a scan, also not your own: it ends by itself, and another program may be waiting for its results. Filter what you receive yourself, because the kernel may report everything.
 9. **For an advertisement, claim a slot first** (see below), from the highest number down. Programs that do not follow these rules start at slot 1. Never use "remove all". Remove your own slot before exiting.
 10. **Keep your advertisement up yourself.** Add it again when a device has connected through it, when another program removed it, when the adapter refused it and when the adapter was switched on again. The kernel's answer to adding one says only that it noted the slot; whether the adapter took it shows in the traffic between the kernel and the adapter.
 11. **Claim your scan filters and remove only your own.** Remove them before exiting.
@@ -167,7 +170,7 @@ A program that only connects out does not need a socket. It follows the rules an
 
 ## The library's interface
 
-This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` has the ones that exist: so far `bts_join`, `bts_leave`, `bts_add` and `bts_remove` for advertisements, and the two for the event loop.
+This is a first proposal. A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` has the ones that exist: so far `bts_join`, `bts_leave`, `bts_add` and `bts_remove` for advertisements and scans, and the two for the event loop.
 
 ```c
 struct bts;        /* an adapter that this program has joined */
@@ -214,7 +217,7 @@ If the adapter is unplugged and comes back, also under another number, the libra
 | Kind | What the program gives | What the library does |
 |---|---|---|
 | Advertisement | The data, and whether devices may connect | Claims a slot, adds the advertisement, adds it again after a connection |
-| Scan | A filter and a function to call for each device found | Adds a scan filter, or starts a scan, or listens to one that is running |
+| Scan | A filter, whether to ask devices actively, and a function to call for each device found | To listen: adds a scan filter and claims it. To ask: starts a ten-second round whenever none is running, or uses the one that is. It filters the reports itself, and gives a device to the program when it is first heard and when its data changes |
 | Listener | An L2CAP PSM or an RFCOMM channel (or "pick a free one"), the security it requires, and a function to call with each new connection | Listens, and passes each accepted socket to the program |
 | RFCOMM service | A listener, plus a service UUID and name | Also publishes the SDP record, and stands for the SDP server role |
 | GATT service | The services and characteristics, and functions for read and write | Publishes the description, opens the peer socket, and stands for the GATT server role |
@@ -281,7 +284,8 @@ btclient:
 - **bluetoothd.** It follows none of these rules. A machine either runs bluetoothd or uses this model.
 - **Adapters without the newer advertising commands.** The library has a path for them, and it is untested: the test adapter has the newer ones.
 - **The helper as a setuid program.** It takes one number from its caller and no file names, but it has had no review by anyone else.
-- **Whether a running scan ends by itself** when the program that started it has exited. In the test it was still running three seconds later.
+- **Adapters that filter advertisements themselves.** There the kernel passes a scan's filter on to the adapter, and it is narrower than the library's: the value is looked for at the start of a field only. Untested: the test adapter does not filter.
+- **Classic Bluetooth.** A scan finds LE devices only.
 
 ## How the kernel's behaviour was tested
 
@@ -315,6 +319,15 @@ A second adapter in the same machine listened, with a scan filter so that the ke
 - a fifth program was refused, with every slot claimed
 - a program was killed: its advertisement stayed on air until the next program joined, and was gone after that
 - after the programs had left, nothing was heard
+
+## How scanning was tested
+
+- one program listened for everything and one for the service of `btconsole serve`: the first reported 22 devices in six seconds, the second the four boxes that were in range
+- a third program asked actively for the same service: it got the four boxes with their names, in six reports over thirteen seconds
+- another program switched the adapter off and on: the scans reported "down", then "up", and went on
+- the adapter's USB driver was unbound and bound: the scans reported "down" and "up", and the filter was in the kernel again with its claim
+- two listening programs were killed: their filters stayed in the kernel until the next program joined, and were gone after that
+- an ordinary user, through the helper, ran the active scan with the same result
 
 ## How the helper was tested
 

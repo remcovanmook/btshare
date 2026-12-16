@@ -10,10 +10,11 @@ This is the start. The library can:
 
 - **Join** an adapter: switch it on, load the stored pairing keys into the kernel, and clean up after programs that exited without leaving.
 - **Add and remove advertisements.** Each program gets a slot of its own. The library keeps an advertisement on air: it adds it again after a device has connected, after another program removed it, and after the adapter was switched off and on. The program is told when its advertisement is up or down.
+- **Add and remove scans.** A scan either listens all the time or asks devices actively, which also gets their names. Any number of programs can scan at once. A program gives a filter and is told of each device once, and again when its data changes.
 - **Leave**: remove what the program added.
 - **Work without root**, for the members of one group, through a small helper.
 
-Scanning, listening, connecting, SDP and GATT are designed but not built.
+Listening, connecting, pairing, SDP and GATT are designed but not built.
 
 ## Building
 
@@ -42,6 +43,12 @@ To advertise a name, and accept connections:
 
 ```bash
 sudo ./btshare advertise myprogram hci0 my-name connectable
+```
+
+To print the devices nearby, asking each for its name:
+
+```bash
+sudo ./btshare scan myscanner hci0 active
 ```
 
 Do not use btshare on an adapter that bluetoothd manages. bluetoothd does not follow btshare's rules, and nothing in btshare checks for it yet.
