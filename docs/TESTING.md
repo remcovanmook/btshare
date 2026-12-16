@@ -252,6 +252,6 @@ A Mac that had paired with a machine while bluetoothd served it, against that ma
 
 - after the link was encrypted the Mac asked for PSM 23 and PSM 31, was refused both, and asked for nothing more: no RFCOMM. The idle link was dropped four seconds later, the Mac tried once more, and gave up after 30 seconds
 
-So the request for PSM 31 follows from what the Mac remembers of a machine it paired with under bluetoothd, and a machine that moves from bluetoothd to btshare loses such a Mac until the Mac forgets it and pairs again, or until the holder answers on PSM 31. The second is not built.
+So the request for PSM 31 follows from what the Mac remembers of a machine it paired with under bluetoothd, and a machine that moves from bluetoothd to btshare loses such a Mac until the Mac forgets it and pairs again, or until the holder answers on PSM 31. The second is not built, and is not planned: a Mac that pairs over LE, which is the method bt-console documents, is expected not to get into this. That expectation was not tested here.
 
 In that last test two programs were started at the same moment on an adapter that was off, and one failed to switch it on. That is open.
