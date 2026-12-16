@@ -5,3 +5,4 @@ libbtshare.a
 libbtshare.so*
 btshare.pc
 __pycache__/
+bindings/lua/btshare.so

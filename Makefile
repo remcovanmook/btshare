@@ -75,6 +75,10 @@ check-python: $(SO) obj/abi
 	BTSHARE_LIB=$(CURDIR)/$(SO) BTSHARE_ABI_TOOL=$(CURDIR)/obj/abi PYTHONPATH=bindings/python \
 		python3 -m unittest discover -s bindings/python/tests -v
 
+# Lua: a module that holds the library.
+check-lua:
+	$(MAKE) -C bindings/lua check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
@@ -89,4 +93,4 @@ install: all
 clean:
 	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small check-python install clean
+.PHONY: all check check-small check-python check-lua install clean
