@@ -229,8 +229,8 @@ def _uuid(value):
 class _Channel(socket.socket):
     """A channel's socket. Closing it goes through the library, which keeps a record of every
     channel it hands out and ends the device's link when nobody uses the device any more. A
-    socket that is dropped without close() is closed by Python alone, and its record stays until
-    the adapter is left."""
+    socket that is dropped without close() is closed by Python alone, and the library notices
+    that within two seconds."""
 
     _adapter = None
 

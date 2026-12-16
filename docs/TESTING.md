@@ -195,9 +195,14 @@ Not tested from any module: a pairing window, RFCOMM, and a normal user through 
 
 ### Closing a channel
 
-The library records every channel it hands out until `bts_disconnect()`. The modules for Python, Node.js, Lua and Rust closed a channel themselves, so the record stayed until the adapter was left. They now close through the library: Python and Node.js when the socket or `Channel` is closed, Lua with `bt:disconnect(fd)` and Rust with `adapter.disconnect(channel)`. The Go module still closes by itself.
+The library records every channel it hands out until `bts_disconnect()`. The modules for Python, Node.js, Lua, Rust and Go closed a channel themselves, so the record stayed until the adapter was left. Two things changed. The library now notices a channel that was closed without it, within two seconds, and ends the record then. And four modules close through the library, so that it happens at once: Python and Node.js when the socket or `Channel` is closed, Lua with `bt:disconnect(fd)` and Rust with `adapter.disconnect(channel)`. A Go channel is an `*os.File`, which closes by itself, so Go relies on the library noticing.
 
-Tested on a real adapter for Python only: a script connected over L2CAP to `btshare listen` on the ROCK 5B+, and the record in `use/` was there while the channel was open and gone after `sock.close()`, with the program still joined. For the other three the modules' own checks pass, which need no Bluetooth and open no channel.
+Tested on a real adapter for Python and Go, each with a program that connected over L2CAP to `btshare listen` on the ROCK 5B+ and stayed joined:
+
+- Python: the record in `use/` was there while the channel was open and gone after `sock.close()`
+- Go: the record was still there right after `Close()`, and gone after three more seconds of `Run()`
+
+For Node.js, Lua and Rust the modules' own checks pass, which need no Bluetooth and open no channel. `make check` covers the library's part with a socket of another kind: a descriptor that was closed, and one whose number another socket has since been given.
 
 Changed in the same round and not tested beyond the modules' checks: the MicroPython module keeps a call that waits for its answer until the library has answered it, also after the client was closed; the Node.js module frees what it kept for an adapter's items when the adapter is left; the bleak backend follows a second `asyncio.run()`; the Bluedroid layer frees the list of handles after the event that carries it.
 

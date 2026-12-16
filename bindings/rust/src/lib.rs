@@ -954,8 +954,8 @@ impl Adapter {
     }
 
     /// Close a channel that `listen` or `connect` gave, and end the device's link when no
-    /// program uses the device any more. Dropping the `OwnedFd` closes the channel too, but the
-    /// library then keeps its record of it until the adapter is left, and with it the link.
+    /// program uses the device any more. Dropping the `OwnedFd` closes the channel too, and the
+    /// library notices that within two seconds; this call does it at once.
     pub fn disconnect(&self, channel: impl Into<OwnedFd>) {
         unsafe { ffi::bts_disconnect(self.b, channel.into().into_raw_fd()) }
     }

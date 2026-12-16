@@ -190,6 +190,7 @@ struct bts {
 	struct bts_attempt *attempts;	/* connections being made (channel.c) */
 	struct bts_use *uses;	/* devices this program has a channel to (join.c) */
 	unsigned use_seq;
+	int64_t use_look;	/* when to look again for channels the program closed itself; 0: there are none to look at */
 	int interval;		/* the claim of the LE interval this program wants; -1: none */
 	int interval_set;	/* the adapter's interval was set from here */
 	int set_connectable;	/* "connectable" was switched on here: again when the adapter comes back */
@@ -426,6 +427,9 @@ int bts_set_on(struct bts *b, unsigned op, const char *what);
 struct bts_use *bts_use_add(struct bts *b, const uint8_t addr[7], int fd);
 void bts_use_end(struct bts_use *u, int end_link);
 int bts_use_fd(struct bts *b, int fd);
+void bts_use_look(struct bts *b);
+int64_t bts_use_due(struct bts *b);
+#define USE_LOOK_MS		2000	/* a channel the program closed by itself is noticed within this */
 void bts_sweep(struct bts *b);
 
 #endif

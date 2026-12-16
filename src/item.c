@@ -26,6 +26,9 @@ void bts_arm(struct bts *b)
 	due = bts_pair_due(b);
 	if (due && (!first || due < first))
 		first = due;
+	due = bts_use_due(b);
+	if (due && (!first || due < first))
+		first = due;
 	due = bts_sdp_due(b);
 	if (due && (!first || due < first))
 		first = due;

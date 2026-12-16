@@ -33,7 +33,7 @@ bt.run(Some(Duration::from_secs(10)), || false)?;
 
 Each of the first five returns an `Item`. Dropping it removes what was added, so keep it for as long as it should last. An item cannot outlive its adapter.
 
-A channel is an `OwnedFd`: `File::from(fd)` reads and writes it. It does not block. Close it with `adapter.disconnect(channel)`, which also takes a `File`. Dropping it closes the channel as well, but the library then keeps its record of the channel until the adapter is left, and the link to the device stays up for as long.
+A channel is an `OwnedFd`: `File::from(fd)` reads and writes it. It does not block. Close it with `adapter.disconnect(channel)`, which also takes a `File`. Dropping it closes the channel as well; the library notices that within two seconds and does the same then.
 
 ## The GATT client
 

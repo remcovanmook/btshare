@@ -279,6 +279,8 @@ A target can ask for a pairing first. The library then takes the pairing claim, 
 
 `bts_disconnect` closes the socket, and ends the device's link when nobody uses the device any more.
 
+A program may also close the socket itself. Many languages do: a Go file, a Python socket that is dropped and a Rust descriptor all close with `close()`, and nothing tells the library. So the library looks. With each channel it records which socket the descriptor was, and from `bts_dispatch`, at least every two seconds while it has handed out a channel, it checks that each descriptor is still open and still that socket. One that is not was closed, and its record ends as `bts_disconnect` would have ended it. The number alone would not do, because the kernel gives a closed descriptor's number to the next thing that is opened. The cost is one timer every two seconds while a channel is open. The limit is a program that copies the descriptor and closes the one it was given: for the library that channel is closed, and such a program records its use itself with `bts_use`.
+
 ### Who uses a device
 
 Whether a link can be ended is a question no program can answer alone: it does not see the others' channels. So each use of a device is a claim in `use/`, named after the device, the kind of link and the program. The library makes one for every channel it hands out, and takes it back in `bts_disconnect`. The holder of the GATT server makes one for a device while it has subscribed to any program's service. A program that opens a socket of its own, such as a classic L2CAP channel, which the library has no listener for, calls `bts_use` before it opens the socket and `bts_unuse` after it has closed it.

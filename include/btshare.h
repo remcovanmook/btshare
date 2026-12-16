@@ -363,7 +363,8 @@ BTS_API unsigned bts_notify_room(const struct bts_item *item, unsigned chrc, con
  * been up for three seconds without an answer, so the program does not have to.
  *
  * bts_disconnect() closes the socket. The kernel ends the link to the device when no program
- * has a channel on it any more. There is no call that ends a link.
+ * has a channel on it any more. There is no call that ends a link. A plain close() of the socket
+ * does the same, a little later: see "Links" below.
  */
 struct bts_target {
 	const char *address;
@@ -466,7 +467,11 @@ BTS_API void bts_disconnect(struct bts *b, int fd);
  * A link to a device is shared by every program that has a channel on it, and no program can
  * see another's channels. So that a link nobody uses any more can be ended, each use of a device
  * is recorded. btshare records the channels it hands out, from the moment it does until
- * bts_disconnect(). A program that opens a socket of its own (a classic L2CAP channel, say)
+ * bts_disconnect(). A channel that the program closes itself, with close(), is noticed: within
+ * two seconds, from bts_dispatch(), the library does what bts_disconnect() would have done. It
+ * goes by the descriptor it handed out. A program that makes a copy of it (dup(), or a child
+ * that inherits it) and closes the one it was given has no channel as far as the library knows:
+ * it records the use itself, with bts_use(). A program that opens a socket of its own (a classic L2CAP channel, say)
  * records it itself: bts_use() before it opens the socket, which it binds to bts_adapter() as
  * for any socket to a device on this adapter, and bts_unuse() after it has closed it.
  *

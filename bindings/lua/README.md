@@ -41,7 +41,7 @@ Lua has no sockets, so a channel is its file descriptor, with three functions fo
 - `btshare.read(fd, seconds)` returns what has come, `""` when the other side has closed, or `nil` when nothing came in that time.
 - `btshare.write(fd, data)` sends.
 - `bt:disconnect(fd)` closes, and ends the link to the device when no program uses it any more.
-- `btshare.close(fd)` only closes. It is for a channel whose adapter has been left. For any other channel the library would keep its record of it until the adapter is left, and the link to the device with it.
+- `btshare.close(fd)` only closes. The library notices that within two seconds and ends the link then; `bt:disconnect(fd)` does it at once.
 
 ## The GATT client
 
