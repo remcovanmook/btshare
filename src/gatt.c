@@ -232,7 +232,7 @@ static int load_table(struct bts *b)
 			bts_claim_bury(path, fd);
 			continue;
 		}
-		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		fd = open(path, CLAIM_OPEN);
 		if (fd < 0)
 			continue;
 		memset(s, 0, sizeof(*s));

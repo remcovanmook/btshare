@@ -143,6 +143,12 @@ struct bts_newkeys {
 #define NAME_MAX_LEN		32
 #define DIR_LEN			160
 #define PATH_LEN		512
+/*
+ * How a file in an adapter's directories is opened for reading. Every program of the group
+ * writes there, so a name may be anything: a link is not followed (it would be read, or locked,
+ * as root), and a named pipe does not make the open wait for somebody to write to it.
+ */
+#define CLAIM_OPEN		(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
 
 struct bts {
 	const struct bts_events *events;

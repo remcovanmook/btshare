@@ -312,7 +312,7 @@ static void interval_apply(struct bts *b)
 		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		if (bts_claim_alive(path) != 1)
 			continue;
-		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+		fd = open(path, CLAIM_OPEN);
 		if (fd < 0)
 			continue;
 		if (read(fd, want, sizeof(want)) == (ssize_t)sizeof(want) && want[0] >= 6 && want[0] <= want[1] && want[1] <= 3200 &&

@@ -99,7 +99,7 @@ So the right to use Bluetooth is made as follows:
 
 - A small program, `btshare-helper`, is installed setuid root and executable by one group. It opens the management socket, passes it to the program that ran it, and exits. It is no daemon and decides nothing. Who may run it may use Bluetooth, and nothing else of root's.
 - The helper also loads the keys. The key files stay readable by root only, so a member of the group cannot copy the keys and pretend to be this machine to the devices it is paired with.
-- The helper makes an adapter's directory in `/run` writable for its group, so that members can make their claims. The directory above it, `/run/btshare`, stays root's alone. A member of the group can therefore not put another directory, or a link, in an adapter's place. The helper sets owner and mode on directories that it has opened without following a link, never by name, and it opens its lock file the same way. So what a member puts inside an adapter's directory cannot make the helper change a file elsewhere.
+- The helper makes an adapter's directory in `/run` writable for its group, so that members can make their claims. The directory above it, `/run/btshare`, stays root's alone. A member of the group can therefore not put another directory, or a link, in an adapter's place. The helper sets owner and mode on directories that it has opened without following a link, never by name, and its lock file is not in the adapter's directory but beside it, where only root writes. So what a member puts inside an adapter's directory cannot make the helper change a file elsewhere, and cannot keep the helper from the keys. Files in an adapter's directories are opened without following a link and without waiting, so a link or a named pipe that a member puts there is not read as root and does not make a program hang.
 - The helper passes a second socket, which watches the adapter's answers to advertising commands. That is a raw HCI socket, and a raw HCI socket gets every command to the adapter, among them the ones that carry a device's keys. The helper therefore puts a filter program on it and locks it, before the socket is bound. Only the advertising commands, the answers to them and the event that an advertising set has ended come through. The program that receives the socket cannot take the filter off.
 - The library runs the helper by itself when the program is not root.
 
@@ -110,8 +110,9 @@ A program that takes part in a pairing does see that pairing's new keys, because
 The rules above need a few facts that the kernel does not keep: who owns an advertising slot, who is pairing, which services the machine offers. The programs keep these as files in one directory per adapter:
 
 ```
+/run/btshare/.<adapter address>.keys.lock
+                       the lock for loading and storing keys: beside the adapter's directory, where only root writes
 /run/btshare/<adapter address>/
-    keys.lock          the lock for loading and storing keys
     member/<name>      claims: one per program that has joined
     pairing            claim: this program answers pairing requests now
     adv/1 ... adv/N    claims: one per advertising slot

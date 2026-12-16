@@ -41,6 +41,7 @@
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -199,13 +200,17 @@ static void list(const char *run, const char *adapter, const char *sub, const ch
 	if (!d)
 		return;
 	while ((e = readdir(d))) {
-		FILE *f;
+		FILE *f = NULL;
+		int fd;
 
 		if (e->d_name[0] == '.')
 			continue;
 		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		owner[0] = 0;
-		f = strcmp(sub, "sdp") ? fopen(path, "r") : NULL;
+		/* as the library opens them: no link is followed, and a named pipe is not waited for */
+		fd = strcmp(sub, "sdp") ? open(path, CLAIM_OPEN) : -1;
+		if (fd >= 0 && !(f = fdopen(fd, "r")))
+			close(fd);
 		if (f) {
 			if (fgets(owner, sizeof(owner), f))
 				owner[strcspn(owner, "\n")] = 0;

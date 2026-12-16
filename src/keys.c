@@ -290,6 +290,7 @@ static int send_list(struct bts *b, unsigned op, size_t head, int n, const void 
 }
 
 static int lock_keys(const char *run);
+static void lock_name(char lock[PATH_LEN], const char *run);
 
 /* Load every key into the kernel, under the lock. 0, or -1 with bts_why(). */
 int bts_keys_load(struct bts *b)
@@ -298,7 +299,7 @@ int bts_keys_load(struct bts *b)
 	char lock[PATH_LEN];
 	int fd, st = -1;
 
-	snprintf(lock, sizeof(lock), "%s/keys.lock", b->run);
+	lock_name(lock, b->run);
 	fd = lock_keys(b->run);
 	if (fd < 0) {
 		bts_fail(errno == EACCES ? EPERM : errno, "%s: %s", lock, strerror(errno));
@@ -361,13 +362,28 @@ int bts_keys_load(struct bts *b)
 
 /* ---- storing ---- */
 
+/*
+ * The lock's file, for the adapter whose directory is RUN: beside that directory, not in it. The
+ * group writes in an adapter's directory, and a member could put a file of its own in the lock's
+ * place and keep it locked. The directory above is root's, and only root takes this lock.
+ */
+static void lock_name(char lock[PATH_LEN], const char *run)
+{
+	const char *base = strrchr(run, '/');
+
+	if (base)
+		snprintf(lock, PATH_LEN, "%.*s/.%s.keys.lock", (int)(base - run), run, base + 1);
+	else
+		snprintf(lock, PATH_LEN, ".%s.keys.lock", run);
+}
+
 static int lock_keys(const char *run)
 {
 	char lock[PATH_LEN];
 	int fd;
 
-	snprintf(lock, sizeof(lock), "%s/keys.lock", run);
-	fd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);	/* the group writes in this directory */
+	lock_name(lock, run);
+	fd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd >= 0 && flock(fd, LOCK_EX) < 0) {
 		close(fd);
 		fd = -1;
