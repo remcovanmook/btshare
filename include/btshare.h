@@ -17,6 +17,21 @@
 extern "C" {
 #endif
 
+/* The calls that a shared library exports: everything else in it stays inside. */
+#if defined(__GNUC__) || defined(__clang__)
+#define BTS_API __attribute__((visibility("default")))
+#else
+#define BTS_API
+#endif
+
+/*
+ * The version of the interface, for programs that load the library at run time: it goes up when
+ * a structure or a call changes so that an older program would no longer fit. The shared
+ * library's name carries the same number (libbtshare.so.0).
+ */
+#define BTS_ABI 0
+BTS_API int bts_abi(void);
+
 struct bts;	/* an adapter that this program has joined */
 struct bts_item;	/* one thing that this program has added */
 
@@ -54,13 +69,13 @@ struct bts_config {
  *   EPERM   not allowed: the program is not root, and may not run btshare-helper
  *   EINVAL  the name
  */
-struct bts *bts_join(const struct bts_config *config);
+BTS_API struct bts *bts_join(const struct bts_config *config);
 
 /* Leave: what this program added is taken away. The adapter stays as it is, for the others. */
-void bts_leave(struct bts *b);
+BTS_API void bts_leave(struct bts *b);
 
-int bts_fd(struct bts *b);
-int bts_dispatch(struct bts *b);	/* 0, or -1: the management socket has failed */
+BTS_API int bts_fd(struct bts *b);
+BTS_API int bts_dispatch(struct bts *b);	/* 0, or -1: the management socket has failed */
 
 /*
  * Add and remove.
@@ -157,7 +172,7 @@ enum bts_security {
  * A listener. NUMBER is the PSM or the RFCOMM channel, or 0 for one that is free:
  * bts_number() says which it became. The kernel lets only one program listen on a number.
  * ACCEPTED is called from bts_dispatch() with each new connection's socket, which is the
- * program's from then on, to close when done.
+ * program's from then on, to close when done. The socket does not block, as a connection's.
  *
  * Other devices can reach a listener only when the adapter lets them connect: over LE that takes
  * a connectable advertisement (BTS_ADVERT); for RFCOMM the library switches the adapter's
@@ -251,13 +266,13 @@ struct bts_spec {
 	void *user;
 };
 
-struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
-void bts_remove(struct bts_item *item);
-enum bts_item_state bts_state(const struct bts_item *item);
-unsigned bts_number(const struct bts_item *item);	/* a listener's PSM or channel */
+BTS_API struct bts_item *bts_add(struct bts *b, const struct bts_spec *spec);
+BTS_API void bts_remove(struct bts_item *item);
+BTS_API enum bts_item_state bts_state(const struct bts_item *item);
+BTS_API unsigned bts_number(const struct bts_item *item);	/* a listener's PSM or channel */
 
 /* Notify: a new value of characteristic CHRC of a GATT service, to the devices that subscribed. 0, or -1. */
-int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);
+BTS_API int bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned len);
 
 /*
  * Connect and disconnect.
@@ -291,23 +306,23 @@ struct bts_target {
 	void *user;
 };
 
-int bts_connect(struct bts *b, const struct bts_target *target);
+BTS_API int bts_connect(struct bts *b, const struct bts_target *target);
 
 /*
  * Forget the pairing with a device: its keys go from the kernel and from the key directory.
  * 0, or -1 with errno and bts_why().
  */
-int bts_forget(struct bts *b, const char *address);
-void bts_disconnect(struct bts *b, int fd);
+BTS_API int bts_forget(struct bts *b, const char *address);
+BTS_API void bts_disconnect(struct bts *b, int fd);
 
 /* The adapter: its address ("AA:BB:CC:DD:EE:FF"), its number N in hciN now (-1 while gone). */
-const char *bts_adapter(const struct bts *b);
-int bts_index(const struct bts *b);
+BTS_API const char *bts_adapter(const struct bts *b);
+BTS_API int bts_index(const struct bts *b);
 /* How many devices had keys at the last load. */
-int bts_keys(const struct bts *b);
+BTS_API int bts_keys(const struct bts *b);
 
 /* The last failure in this thread, in words. */
-const char *bts_why(void);
+BTS_API const char *bts_why(void);
 
 #ifdef __cplusplus
 }

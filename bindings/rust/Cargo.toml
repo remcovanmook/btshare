@@ -1,0 +1,13 @@
+[package]
+name = "btshare"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "Several programs on one Bluetooth adapter on Linux, with no daemon in charge"
+license = "BSD-2-Clause"
+repository = "https://github.com/remcovanmook/btshare"
+build = "build.rs"
+links = "btshare"
+
+[build-dependencies]
+cc = "1"

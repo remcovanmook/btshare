@@ -12,7 +12,10 @@ ALL      = $(WARN) $(CFLAGS) -Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-help
 SRC = src/claim.c src/mgmt.c src/addr.c src/keys.c src/join.c src/item.c src/advert.c src/scan.c src/channel.c src/pairing.c src/sdp.c src/gatt.c src/helper.c
 OBJ = $(SRC:src/%.c=obj/%.o)
 
-all: libbtshare.a btshare btshare-helper
+SO  = libbtshare.so.0
+PIC = $(SRC:src/%.c=obj/pic/%.o)
+
+all: libbtshare.a $(SO) btshare btshare-helper btshare.pc
 
 obj/%.o: src/%.c src/internal.h include/btshare.h
 	@mkdir -p obj
@@ -20,6 +23,19 @@ obj/%.o: src/%.c src/internal.h include/btshare.h
 
 libbtshare.a: $(OBJ)
 	$(AR) rcs $@ $(OBJ)
+
+# The shared library, for programs and languages that load it at run time. Only the calls in
+# btshare.h are visible from outside (BTS_API). The number in its name is BTS_ABI.
+obj/pic/%.o: src/%.c src/internal.h include/btshare.h
+	@mkdir -p obj/pic
+	$(CC) $(ALL) -fPIC -fvisibility=hidden -c -o $@ $<
+
+$(SO): $(PIC)
+	$(CC) $(ALL) -shared -Wl,-soname,$(SO) $(LDFLAGS) -o $@ $(PIC)
+	ln -sf $(SO) libbtshare.so
+
+btshare.pc: btshare.pc.in Makefile
+	sed 's|@PREFIX@|$(PREFIX)|' btshare.pc.in > $@
 
 btshare: tools/btshare.c libbtshare.a
 	$(CC) $(ALL) $(LDFLAGS) -o $@ tools/btshare.c libbtshare.a
@@ -48,14 +64,43 @@ check-small:
 	$(CC) $(ALL) $(LDFLAGS) -o obj/small2/small tests/small.c obj/small2/*.o
 	@echo "ok: the library builds and links with kinds left out"
 
+# The bindings for other languages describe btshare.h's structures in their own way: obj/abi prints
+# the layout that C has, and their tests compare with it.
+obj/abi: tests/abi.c include/btshare.h
+	@mkdir -p obj
+	$(CC) $(ALL) -o $@ tests/abi.c
+
+# Python: the module loads the shared library. No Bluetooth needed.
+check-python: $(SO) obj/abi
+	BTSHARE_LIB=$(CURDIR)/$(SO) BTSHARE_ABI_TOOL=$(CURDIR)/obj/abi PYTHONPATH=bindings/python \
+		python3 -m unittest discover -s bindings/python/tests -v
+
+# Lua: a module that holds the library.
+check-lua:
+	$(MAKE) -C bindings/lua check
+
+# Go, Rust and Node: each compiles the library in.
+check-go:
+	cd bindings/go && go vet ./... && go test .
+
+check-rust: obj/abi
+	cd bindings/rust && BTSHARE_ABI_TOOL=$(CURDIR)/obj/abi cargo test
+
+check-node:
+	$(MAKE) -C bindings/node check
+
 install: all
 	install -d $(DESTDIR)$(PREFIX)/lib $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIBEXECDIR)
 	install -m 644 libbtshare.a $(DESTDIR)$(PREFIX)/lib/
+	install -m 755 $(SO) $(DESTDIR)$(PREFIX)/lib/
+	ln -sf $(SO) $(DESTDIR)$(PREFIX)/lib/libbtshare.so
+	install -d $(DESTDIR)$(PREFIX)/lib/pkgconfig
+	install -m 644 btshare.pc $(DESTDIR)$(PREFIX)/lib/pkgconfig/
 	install -m 644 include/btshare.h $(DESTDIR)$(PREFIX)/include/
 	install -m 755 btshare $(DESTDIR)$(PREFIX)/bin/
 	install -m 4750 -o root -g $(GROUP) btshare-helper $(DESTDIR)$(LIBEXECDIR)/
 
 clean:
-	rm -rf obj libbtshare.a btshare btshare-helper
+	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small install clean
+.PHONY: all check check-small check-python check-lua check-go check-rust check-node install clean

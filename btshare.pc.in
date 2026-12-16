@@ -1,0 +1,9 @@
+prefix=@PREFIX@
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: btshare
+Description: Several programs on one Bluetooth adapter, with no daemon in charge
+Version: 0.1
+Libs: -L${libdir} -lbtshare
+Cflags: -I${includedir}

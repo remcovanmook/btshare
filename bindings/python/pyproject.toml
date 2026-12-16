@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "btshare"
+version = "0.1.0"
+description = "Several programs on one Bluetooth adapter on Linux, with no daemon in charge"
+readme = "README.md"
+license = { text = "BSD-2-Clause" }
+requires-python = ">=3.8"
+classifiers = ["Operating System :: POSIX :: Linux", "Programming Language :: Python :: 3"]
+
+[project.urls]
+Homepage = "https://github.com/remcovanmook/btshare"
+
+[tool.setuptools]
+packages = ["btshare"]

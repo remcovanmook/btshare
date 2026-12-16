@@ -1,0 +1,12 @@
+{
+  "name": "btshare",
+  "version": "0.1.0",
+  "description": "Several programs on one Bluetooth adapter on Linux, with no daemon in charge",
+  "main": "index.js",
+  "license": "BSD-2-Clause",
+  "repository": "github:remcovanmook/btshare",
+  "os": ["linux"],
+  "engines": { "node": ">=18" },
+  "scripts": { "install": "make", "test": "make check" },
+  "files": ["index.js", "btshare.c", "Makefile", "README.md"]
+}

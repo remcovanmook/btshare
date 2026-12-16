@@ -177,7 +177,7 @@ again:
 		if (it->kind != BTS_LISTEN)
 			continue;
 		memset(&a, 0, sizeof(a));
-		fd = accept4(it->fd, &a.sa, &len, SOCK_CLOEXEC);
+		fd = accept4(it->fd, &a.sa, &len, SOCK_CLOEXEC | SOCK_NONBLOCK);
 		if (fd < 0)
 			continue;
 		if (!it->accepted) {
