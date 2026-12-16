@@ -92,6 +92,9 @@ struct g_conn {
 	uint8_t wait_op;
 	uint16_t wait_h, wait_off;
 	long wait_until;
+	/* a write that comes in parts (Prepare Write), until the device says to carry it out */
+	uint16_t prep_h, prep_len;
+	uint8_t prep[512];
 };
 
 struct g_link { char name[NAME_MAX_LEN + 1]; int fd; };
@@ -554,7 +557,7 @@ static void answer_device(struct bts *b, const struct g_msg *rsp)
 		return;
 	}
 	if (rsp->type == M_WRITE_RSP) {
-		out[0] = 0x13;
+		out[0] = (uint8_t)(c->wait_op == 0x18 ? 0x19 : 0x13);
 		att_send(c, out, 1);
 		return;
 	}
@@ -854,6 +857,55 @@ static void att_pdu(struct bts *b, struct g_conn *c, const uint8_t *p, ssize_t n
 		return;
 	case 0x1e:	/* a confirmation */
 		return;
+	case 0x16: {	/* Prepare Write: a part of a value that is longer than a packet, with its place in it */
+		const struct g_svc *s;
+		unsigned off = n >= 5 ? (unsigned)(p[3] | p[4] << 8) : 0;
+
+		a = at < 0 ? NULL : &g->attrs[at];
+		s = a && a->svc >= 0 ? &g->svcs[a->svc] : NULL;
+		vl = n < 5 ? 0x04 : !a ? 0x01 : a->kind != K_VALUE || !(s->d.c[a->chrc].props & BTS_CHRC_WRITE) ? 0x03 :
+		     s->d.c[a->chrc].enc && !encrypted(c) ? 0x0f : c->prep_len && c->prep_h != a->h ? 0x09 :
+		     off != c->prep_len ? 0x07 : off + (unsigned)(n - 5) > sizeof(c->prep) ? 0x0d : 0;
+		if (vl) {
+			att_error(c, p[0], start, (unsigned)vl);
+			return;
+		}
+		c->prep_h = a->h;
+		memcpy(c->prep + off, p + 5, (size_t)(n - 5));
+		c->prep_len = (uint16_t)(off + (unsigned)(n - 5));
+		memcpy(rsp, p, (size_t)n);	/* the answer is the part, back */
+		rsp[0] = 0x17;
+		att_send(c, rsp, (size_t)n);
+		return;
+	}
+	case 0x18: {	/* Execute Write: carry out what was prepared, or drop it */
+		struct g_msg m = { .type = M_WRITE };
+		int had = c->prep_len, h = find(g, c->prep_h);
+
+		c->prep_len = 0;
+		if (n < 2 || !(p[1] & 1) || !had || h < 0 || g->attrs[h].kind != K_VALUE) {
+			rsp[0] = 0x19;
+			att_send(c, rsp, 1);
+			return;
+		}
+		a = &g->attrs[h];
+		m.chrc = (uint8_t)a->chrc;
+		m.len = (uint16_t)had;
+		memcpy(m.data, c->prep, (size_t)had);
+		memcpy(m.peer, c->peer, 7);
+		if (!++g->next_id)
+			g->next_id = 1;
+		m.id = g->next_id;
+		c->wait_id = m.id;
+		c->wait_op = p[0];
+		c->wait_h = a->h;
+		c->wait_until = bts_now_ms() + FORWARD_MS;
+		if (forward(b, &g->svcs[a->svc], &m) < 0 && b->gatt && c->wait_id == m.id) {
+			c->wait_id = 0;
+			att_error(c, p[0], a->h, 0x0e);
+		}
+		return;
+	}
 	default:
 		if (!(p[0] & 0x40))
 			att_error(c, p[0], start, 0x06);	/* request not supported */

@@ -265,3 +265,11 @@ So the request for PSM 31 follows from what the Mac learned of a machine while b
 That test showed that one pairing can reach the program in two parts, the key for LE first and the one for classic Bluetooth after it. A window that gives a device one key only would have refused the second part of its own pairing. A window's program is now asked once for a device while its link is up. On the adapter afterwards: a first pairing was taken, and a second one of the same device, on a new link, was refused.
 
 In that last test two programs were started at the same moment on an adapter that was off, and one failed to switch it on. That is open.
+
+## The GATT client: descriptors, long writes, bluetoothd
+
+- against a machine whose GATT server is bluetoothd: the table was read every time in nine runs (10 characteristics, 2 descriptors), the values were read, and the characteristic that wants encryption was refused. The one earlier failure against it did not come back, and its cause was not found
+- descriptors: the client listed the descriptors of bluetoothd's table and of btshare's own, each with its characteristic
+- a value of 400 bytes was written in parts to a btshare server, which gave its program the whole value in one write, and it was read back the same
+
+The server's part of that, a write that comes in parts, is new with it.

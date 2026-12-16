@@ -33,10 +33,11 @@
 #define ANSWER_MS	30000	/* the protocol's own limit for an answer */
 #define MAX_SERVICES	32
 #define MAX_CHRCS	64
+#define MAX_DESCS	96
 #define MAX_VALUE	512
 
-enum { P_CONNECTING, P_SETTLE, P_MTU, P_SERVICES, P_CHRCS, P_CCCS, P_READY };
-enum { R_READ, R_WRITE, R_COMMAND };
+enum { P_CONNECTING, P_SETTLE, P_MTU, P_SERVICES, P_CHRCS, P_DESCS, P_READY };
+enum { R_READ, R_WRITE, R_COMMAND, R_LONG };
 
 struct req {
 	struct req *next;
@@ -48,6 +49,7 @@ struct req {
 	void *user;
 	uint8_t value[MAX_VALUE];
 	unsigned value_len;
+	unsigned off;		/* a write in parts: how much the device has */
 };
 
 struct bts_gattc {
@@ -65,6 +67,8 @@ struct bts_gattc {
 	unsigned n_services;
 	struct bts_gattc_chrc chrcs[MAX_CHRCS];
 	unsigned decl[MAX_CHRCS], ccc[MAX_CHRCS], n_chrcs;
+	struct bts_gattc_desc descs[MAX_DESCS];
+	unsigned n_descs;
 	struct req *queue, *tail;
 	int waiting;		/* the first in the queue has been sent */
 	long answer_due;
@@ -94,6 +98,15 @@ static void ask(struct bts_gattc *g, unsigned op, unsigned type)
 	g->due = bts_now_ms() + ANSWER_MS;
 }
 
+/* Find Information: every attribute from the cursor on, with its type. What is no service and no characteristic is a descriptor. */
+static void find_info(struct bts_gattc *g)
+{
+	uint8_t p[5] = { 0x04, (uint8_t)g->cursor, (uint8_t)(g->cursor >> 8), 0xff, 0xff };
+
+	send_pdu(g, p, sizeof(p));
+	g->due = bts_now_ms() + ANSWER_MS;
+}
+
 static void next_phase(struct bts_gattc *g)
 {
 	g->cursor = 1;
@@ -102,8 +115,8 @@ static void next_phase(struct bts_gattc *g)
 		ask(g, 0x10, 0x2800);
 	else if (g->phase == P_CHRCS)
 		ask(g, 0x08, 0x2803);
-	else if (g->phase == P_CCCS)
-		ask(g, 0x08, 0x2902);
+	else if (g->phase == P_DESCS)
+		find_info(g);
 	else {
 		g->due = 0;
 		g->connected(g->b, g, g->user);	/* P_READY */
@@ -125,6 +138,46 @@ static void discovered(struct bts_gattc *g, const uint8_t *p, size_t n, int err)
 	}
 	if (err || !each) {
 		next_phase(g);
+		return;
+	}
+	if (g->phase == P_DESCS) {	/* p[1]: 1 for 16-bit types, 2 for 128-bit ones */
+		unsigned ulen = each == 1 ? 2 : 16;
+
+		for (i = 2; (each == 1 || each == 2) && i + 2 + ulen <= n; i += 2 + ulen) {
+			const uint8_t *e = p + i;
+			unsigned h = e[0] | e[1] << 8, type = ulen == 2 ? (unsigned)(e[2] | e[3] << 8) : 0, of = 0;
+
+			last = h;
+			if (type == 0x2800 || type == 0x2801 || type == 0x2802 || type == 0x2803)
+				continue;
+			for (k = 0; k < g->n_chrcs; k++) {	/* the characteristic before it; its own value is no descriptor */
+				if (g->chrcs[k].handle == h)
+					break;
+				if (g->chrcs[k].handle < h && g->chrcs[k].handle > of)
+					of = g->chrcs[k].handle;
+			}
+			if (k < g->n_chrcs || !of)
+				continue;
+			if (type == 0x2902)
+				for (k = 0; k < g->n_chrcs; k++)
+					if (g->chrcs[k].handle == of)
+						g->ccc[k] = h;
+			if (g->n_descs < MAX_DESCS) {
+				struct bts_gattc_desc *d = &g->descs[g->n_descs++];
+
+				d->handle = h;
+				d->characteristic = of;
+				d->uuid_len = ulen;
+				memset(d->uuid, 0, sizeof(d->uuid));
+				put_uuid(d->uuid, e + 2, ulen);
+			}
+		}
+		if (!last || last == 0xffff) {
+			next_phase(g);
+			return;
+		}
+		g->cursor = last + 1;
+		find_info(g);
 		return;
 	}
 	for (i = 2; i + each <= n; i += each) {
@@ -154,13 +207,6 @@ static void discovered(struct bts_gattc *g, const uint8_t *p, size_t n, int err)
 				}
 			g->decl[g->n_chrcs] = h;
 			g->ccc[g->n_chrcs++] = 0;
-		} else if (g->phase == P_CCCS) {
-			/* the descriptor of the characteristic before it */
-			for (k = g->n_chrcs; k-- > 0; )
-				if (g->chrcs[k].handle < h) {
-					g->ccc[k] = h;
-					break;
-				}
 		}
 	}
 	if (!last || last == 0xffff) {
@@ -168,7 +214,7 @@ static void discovered(struct bts_gattc *g, const uint8_t *p, size_t n, int err)
 		return;
 	}
 	g->cursor = last + 1;
-	ask(g, p[0] - 1u, g->phase == P_SERVICES ? 0x2800 : g->phase == P_CHRCS ? 0x2803 : 0x2902);
+	ask(g, p[0] - 1u, g->phase == P_SERVICES ? 0x2800 : 0x2803);
 }
 
 /* ---- the program's requests ---- */
@@ -187,6 +233,28 @@ static void finish(struct bts_gattc *g, int status)
 	} else if (r->done)
 		r->done(g, status, r->user);
 	free(r);
+}
+
+/* The next part of a write in parts, or the word to carry it out. */
+static void prepare(struct bts_gattc *g, struct req *r)
+{
+	unsigned part = r->value_len - r->off;
+
+	if (!part) {
+		r->pdu[0] = 0x18;
+		r->pdu[1] = 1;
+		r->len = 2;
+		return;
+	}
+	if (part > g->mtu - 5)
+		part = g->mtu - 5;
+	r->pdu[0] = 0x16;
+	r->pdu[1] = (uint8_t)r->handle;
+	r->pdu[2] = (uint8_t)(r->handle >> 8);
+	r->pdu[3] = (uint8_t)r->off;
+	r->pdu[4] = (uint8_t)(r->off >> 8);
+	memcpy(r->pdu + 5, r->value + r->off, part);
+	r->len = 5 + part;
 }
 
 static void send_next(struct bts_gattc *g)
@@ -236,6 +304,13 @@ static void answered(struct bts_gattc *g, const uint8_t *p, size_t n)
 		finish(g, 0);
 	} else if (r->kind == R_WRITE && p[0] == 0x13)
 		finish(g, 0);
+	else if (r->kind == R_LONG && p[0] == 0x17) {	/* the part came back: the next one */
+		r->off += r->len - 5;
+		prepare(g, r);
+		send_pdu(g, r->pdu, r->len);
+		g->answer_due = bts_now_ms() + ANSWER_MS;
+	} else if (r->kind == R_LONG && p[0] == 0x19)
+		finish(g, 0);
 }
 
 static struct req *queue(struct bts_gattc *g, int kind, unsigned handle)
@@ -281,9 +356,21 @@ int bts_gattc_write(struct bts_gattc *g, unsigned handle, const void *data, unsi
 {
 	struct req *r;
 
-	if (len > g->mtu - 3 || len > MAX_VALUE) {
-		bts_fail(EMSGSIZE, "a write to %s holds at most %u bytes", g->address, g->mtu - 3);
+	if (len > MAX_VALUE || (!with_answer && len > g->mtu - 3)) {
+		bts_fail(EMSGSIZE, "a write to %s holds at most %u bytes", g->address, with_answer ? MAX_VALUE : g->mtu - 3);
 		return -1;
+	}
+	if (len > g->mtu - 3) {	/* longer than a packet: in parts, which the device puts together */
+		r = queue(g, R_LONG, handle);
+		if (!r)
+			return -1;
+		memcpy(r->value, data, len);
+		r->value_len = len;
+		prepare(g, r);
+		r->done = done;
+		r->user = user;
+		bts_arm(g->b);
+		return 0;
 	}
 	r = queue(g, with_answer ? R_WRITE : R_COMMAND, handle);
 	if (!r)
@@ -318,6 +405,12 @@ unsigned bts_gattc_table(const struct bts_gattc *g, const struct bts_gattc_chrc 
 {
 	*chrcs = g->chrcs;
 	return g->n_chrcs;
+}
+
+unsigned bts_gattc_descriptors(const struct bts_gattc *g, const struct bts_gattc_desc **descs)
+{
+	*descs = g->descs;
+	return g->n_descs;
 }
 
 unsigned bts_gattc_mtu(const struct bts_gattc *g)

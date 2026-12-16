@@ -18,7 +18,7 @@
  *                                 a value to read and write, and one that counts every second;
  *                                 "each": every device gets a count of its own, with its address;
  *                                 "encrypted": only over an encrypted link, so a device has to pair
- *   btshare gattc NAME ADAPTER ADDRESS [encrypted] [pair] [random]
+ *   btshare gattc NAME ADAPTER ADDRESS [encrypted] [pair] [random] [long]
  *                                 join, connect to a device's GATT server, print what it has, read
  *                                 what can be read, and print its notifications for a few seconds
  *   btshare pairing NAME ADAPTER [SECONDS] [discoverable] [once]
@@ -335,8 +335,9 @@ static void share_advert(struct bts *b, const char *name)
 		fprintf(stderr, "btshare: no advertisement: %s\n", bts_why());
 }
 
-static char gatt_value[100];
+static char gatt_value[600];
 static int gatt_subscribers, gatt_each;
+static unsigned gatt_len;
 static struct { char address[18]; int random; unsigned count; } gatt_subs[8];
 
 static int gatt_read(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, unsigned char *out, void *user)
@@ -347,8 +348,8 @@ static int gatt_read(struct bts_item *item, unsigned chrc, const struct bts_peer
 		return -1;
 	printf("%s reads the value\n", peer->address);
 	fflush(stdout);
-	memcpy(out, gatt_value, strlen(gatt_value));
-	return (int)strlen(gatt_value);
+	memcpy(out, gatt_value, gatt_len);
+	return (int)gatt_len;
 }
 
 static int gatt_write(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const unsigned char *data, unsigned len, void *user)
@@ -359,6 +360,7 @@ static int gatt_write(struct bts_item *item, unsigned chrc, const struct bts_pee
 		return -1;
 	memcpy(gatt_value, data, len);
 	gatt_value[len] = 0;
+	gatt_len = len;
 	printf("%s writes the value: %u bytes\n", peer->address, len);
 	fflush(stdout);
 	return 0;
@@ -409,7 +411,7 @@ static int cmd_gatt(const char *name, const char *adapter, const char *uuid16, i
 		return 1;
 	gatt_each = each;
 	chrcs[0].encrypted = chrcs[1].encrypted = encrypted;
-	snprintf(gatt_value, sizeof(gatt_value), "hello from %s", name);
+	gatt_len = (unsigned)snprintf(gatt_value, sizeof(gatt_value), "hello from %s", name);
 	svc = bts_add(b, &spec);
 	if (!svc) {
 		fprintf(stderr, "btshare: %s\n", bts_why());
@@ -487,10 +489,39 @@ static void gattc_gone(struct bts_gattc *g, void *user)
 	gattc = NULL;
 }
 
+static int gattc_long;
+static unsigned char long_value[400];
+
+static void long_read(struct bts_gattc *g, int status, const unsigned char *data, unsigned len, void *user)
+{
+	(void)g;
+	(void)user;
+	if (status)
+		printf("  the long value was not read back (%#x)\n", status < 0 ? 0 : status);
+	else
+		printf("  the long value read back: %u bytes, %s\n", len,
+		       len == sizeof(long_value) && !memcmp(data, long_value, len) ? "the same" : "NOT the same");
+	fflush(stdout);
+}
+
+static void long_written(struct bts_gattc *g, int status, void *user)
+{
+	const struct bts_gattc_chrc *c = user;
+
+	if (status) {
+		printf("  the long write was refused (%#x)\n", status < 0 ? 0 : status);
+		fflush(stdout);
+		return;
+	}
+	printf("  wrote %u bytes in parts\n", (unsigned)sizeof(long_value));
+	bts_gattc_read(g, c->handle, long_read, NULL);
+}
+
 static void gattc_connected(struct bts *b, struct bts_gattc *g, void *user)
 {
 	const struct bts_gattc_chrc *c;
-	unsigned n, i;
+	const struct bts_gattc_desc *d;
+	unsigned n, nd, i;
 
 	(void)b;
 	(void)user;
@@ -512,6 +543,24 @@ static void gattc_connected(struct bts *b, struct bts_gattc *g, void *user)
 		       c[i].properties & BTS_CHRC_WRITE_NO_ANSWER ? " write-without-answer" : "",
 		       c[i].properties & (BTS_CHRC_NOTIFY | 0x20) ? " notify" : "");
 	}
+	nd = bts_gattc_descriptors(g, &d);
+	for (i = 0; i < nd; i++) {
+		printf("  %#06x  descriptor ", d[i].handle);
+		print_uuid(d[i].uuid, d[i].uuid_len);
+		printf(" of %#06x\n", d[i].characteristic);
+	}
+	for (i = 0; gattc_long && i < n; i++)	/* a value longer than a packet, to a characteristic that can be read back */
+		if ((c[i].properties & BTS_CHRC_READ) && (c[i].properties & BTS_CHRC_WRITE) &&
+		    !(c[i].service_len == 2 && c[i].service[0] == 0x18 && c[i].service[1] <= 0x01)) {
+			unsigned k;
+
+			for (k = 0; k < sizeof(long_value); k++)
+				long_value[k] = (unsigned char)('a' + k % 26);
+			if (bts_gattc_write(g, c[i].handle, long_value, sizeof(long_value), 1, long_written, (void *)&c[i]) < 0)
+				printf("  the long write: %s\n", bts_why());
+			fflush(stdout);
+			return;
+		}
 	for (i = 0; i < n; i++) {
 		if (c[i].properties & BTS_CHRC_READ)
 			bts_gattc_read(g, c[i].handle, gattc_read_done, (void *)&c[i]);
@@ -536,6 +585,8 @@ static int cmd_gattc(int argc, char **argv)
 			t.pair = 1;
 		else if (!strcmp(argv[i], "random"))
 			t.random = 1;
+		else if (!strcmp(argv[i], "long"))
+			gattc_long = 1;
 		else
 			return 2;
 	}
@@ -918,7 +969,7 @@ usage:
 			"       btshare listen NAME hciN|ADDRESS l2cap|rfcomm [NUMBER] [encrypted]\n"
 			"       btshare connect NAME hciN|ADDRESS DEVICE l2cap|rfcomm|gatt NUMBER [encrypted] [pair] [random]\n"
 			"       btshare gatt NAME hciN|ADDRESS UUID16 [each] [encrypted]\n"
-			"       btshare gattc NAME hciN|ADDRESS DEVICE [encrypted] [pair] [random]\n"
+			"       btshare gattc NAME hciN|ADDRESS DEVICE [encrypted] [pair] [random] [long]\n"
 			"       btshare pairing NAME hciN|ADDRESS [SECONDS] [discoverable] [once]\n"
 			"       btshare forget NAME hciN|ADDRESS DEVICE [links]\n"
 			"       btshare keys NAME hciN|ADDRESS DEVICE\n"
