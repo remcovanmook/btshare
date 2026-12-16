@@ -172,7 +172,7 @@ enum bts_security {
  * A listener. NUMBER is the PSM or the RFCOMM channel, or 0 for one that is free:
  * bts_number() says which it became. The kernel lets only one program listen on a number.
  * ACCEPTED is called from bts_dispatch() with each new connection's socket, which is the
- * program's from then on, to close when done.
+ * program's from then on, to close when done. The socket does not block, as a connection's.
  *
  * Other devices can reach a listener only when the adapter lets them connect: over LE that takes
  * a connectable advertisement (BTS_ADVERT); for RFCOMM the library switches the adapter's

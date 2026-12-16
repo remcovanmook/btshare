@@ -192,8 +192,11 @@ def _uuid(value):
 def _channel(fd, transport):
     """The socket of a channel, as a Python socket: the program's, to read, write and close."""
     if transport == "rfcomm":
-        return socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM, fileno=fd)
-    return socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP, fileno=fd)
+        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM, fileno=fd)
+    else:
+        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP, fileno=fd)
+    sock.setblocking(True)  # the library's sockets do not block; a Python socket does until told otherwise
+    return sock
 
 
 class Device:
