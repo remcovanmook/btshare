@@ -134,7 +134,7 @@ static int wants_round(struct bts *b)
 	return 0;
 }
 
-long bts_scan_due(struct bts *b)
+int64_t bts_scan_due(struct bts *b)
 {
 	return wants_round(b) ? b->discover_due : 0;
 }
@@ -198,7 +198,7 @@ void bts_scan_event(struct bts *b, unsigned ev, const uint8_t *p, size_t n)
 }
 
 /* Is this report one to pass on, for this scan? It is noted as passed on if so. */
-static int fresh(struct bts_item *it, const struct bts_report *r, long now)
+static int fresh(struct bts_item *it, const struct bts_report *r, int64_t now)
 {
 	uint32_t h = hash(r->data, r->len);
 	size_t i, oldest = 0;
@@ -207,7 +207,7 @@ static int fresh(struct bts_item *it, const struct bts_report *r, long now)
 		if (it->seen[i].at && !memcmp(it->seen[i].addr, r->addr, 7)) {
 			int known = it->seen[i].hash[0] == h || it->seen[i].hash[1] == h;
 
-			if (known && (!it->repeat_ms || now - it->seen[i].at < (long)it->repeat_ms))
+			if (known && (!it->repeat_ms || now - it->seen[i].at < (int64_t)it->repeat_ms))
 				return 0;
 			if (!known) {
 				it->seen[i].hash[1] = it->seen[i].hash[0];
@@ -235,7 +235,7 @@ void bts_scan_deliver(struct bts *b)
 	struct bts_found f;
 	struct bts_item *it;
 	char address[18];
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 	unsigned gen;
 
 	while (b->n_reports) {
@@ -268,7 +268,7 @@ again:
 void bts_scan_work(struct bts *b)
 {
 	struct bts_item *it;
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 
 	for (it = b->items; it; it = it->next) {
 		if (it->kind != BTS_SCAN)

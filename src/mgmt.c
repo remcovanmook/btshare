@@ -53,12 +53,13 @@ int bts_mgmt_open(void)
 	return fd;
 }
 
-long bts_now_ms(void)
+/* Milliseconds since the machine started. 64 bits: 32 would be full after 24 days, also where long is 32. */
+int64_t bts_now_ms(void)
 {
 	struct timespec t;
 
 	clock_gettime(CLOCK_MONOTONIC, &t);
-	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+	return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 /* One packet from the socket: -1 on failure, 0 when there is none, else its length. */
@@ -85,7 +86,7 @@ int bts_mgmt_cmd(struct bts *b, unsigned index, unsigned op, const void *data, s
 	struct msghdr m = { .msg_iov = iov, .msg_iovlen = len ? 2 : 1 };
 	struct pollfd p = { .fd = b->mgmt, .events = POLLIN };
 	uint8_t ev[2048];
-	long end = bts_now_ms() + CMD_MS, left;
+	int64_t end = bts_now_ms() + CMD_MS, left;
 	ssize_t n;
 
 	if (rsp_len)

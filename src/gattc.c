@@ -62,7 +62,7 @@ struct bts_gattc {
 	void (*notified)(struct bts_gattc *g, unsigned handle, const unsigned char *data, unsigned len, void *user);
 	void *user;
 	unsigned mtu, cursor;
-	long due;		/* of the phase before P_READY */
+	int64_t due;		/* of the phase before P_READY */
 	struct { unsigned start, end, ulen; uint8_t uuid[16]; } services[MAX_SERVICES];
 	unsigned n_services;
 	struct bts_gattc_chrc chrcs[MAX_CHRCS];
@@ -71,7 +71,7 @@ struct bts_gattc {
 	unsigned n_descs;
 	struct req *queue, *tail;
 	int waiting;		/* the first in the queue has been sent */
-	long answer_due;
+	int64_t answer_due;
 };
 
 static void send_pdu(struct bts_gattc *g, const uint8_t *p, size_t n)
@@ -136,7 +136,7 @@ static void discovered(struct bts_gattc *g, const uint8_t *p, size_t n, int err)
 		next_phase(g);
 		return;
 	}
-	if (err || !each) {
+	if (err || each < 2) {	/* an entry starts with a handle: one shorter than that is none, and would be read past the packet */
 		next_phase(g);
 		return;
 	}
@@ -470,7 +470,7 @@ static void on_channel(struct bts *b, int fd, void *user)
 		int e = errno;
 
 		if (fd >= 0)
-			close(fd);
+			bts_disconnect(b, fd);	/* the channel is a use of the device: that ends with it */
 		for (at = &b->clients; *at && *at != g; at = &(*at)->next)
 			;
 		if (*at)
@@ -528,7 +528,7 @@ static void end(struct bts *b, struct bts_gattc *g)
 	}
 	if (g->fd >= 0) {
 		epoll_ctl(b->ep, EPOLL_CTL_DEL, g->fd, NULL);
-		close(g->fd);
+		bts_disconnect(b, g->fd);	/* not close(): the channel's record in use/ goes with it */
 		g->fd = -1;
 	}
 	if (g->phase != P_READY && !g->closed) {	/* it never got as far as the program */
@@ -539,10 +539,10 @@ static void end(struct bts *b, struct bts_gattc *g)
 	free(g);
 }
 
-long bts_gattc_due(struct bts *b)
+int64_t bts_gattc_due(struct bts *b)
 {
 	struct bts_gattc *g;
-	long first = 0, due;
+	int64_t first = 0, due;
 
 	for (g = b->clients; g; g = g->next) {
 		due = g->closed || g->gone ? bts_now_ms() : g->phase == P_READY ? (g->waiting ? g->answer_due : g->queue ? bts_now_ms() : 0) : g->due;
@@ -557,7 +557,7 @@ void bts_gattc_work(struct bts *b)
 {
 	static const uint8_t mtu[3] = { 0x02, ATT_MTU & 0xff, ATT_MTU >> 8 };
 	struct bts_gattc *g, **at;
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 	uint8_t p[600];
 	ssize_t n;
 

@@ -19,7 +19,7 @@ void bts_arm(struct bts *b)
 {
 	struct itimerspec t = { 0 };
 	struct bts_item *it;
-	long first = bts_scan_due(b), now = bts_now_ms(), due = bts_connect_due(b);
+	int64_t first = bts_scan_due(b), now = bts_now_ms(), due = bts_connect_due(b);
 
 	if (due && (!first || due < first))
 		first = due;
@@ -40,10 +40,10 @@ void bts_arm(struct bts *b)
 		if (it->due && (!first || it->due < first))
 			first = it->due;
 	if (first) {
-		long in = first > now ? first - now : 1;
+		int64_t in = first > now ? first - now : 1;
 
 		t.it_value.tv_sec = in / 1000;
-		t.it_value.tv_nsec = in % 1000 * 1000000L;
+		t.it_value.tv_nsec = (long)(in % 1000) * 1000000L;
 	}
 	timerfd_settime(b->timer, 0, &t, NULL);
 }

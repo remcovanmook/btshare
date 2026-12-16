@@ -224,8 +224,8 @@ struct bts_attempt {
 	int tries, pair, pairing;	/* pairing: the pairing is under way, no socket yet */
 	int err;		/* why the pairing failed */
 	int link_fd;		/* the socket that brings the link up first (see proceed()); -1: none */
-	long link_up;		/* when it did; 0: not yet */
-	long started, linked;	/* linked: since when a link to the device is known to be up; 0: not known */
+	int64_t link_up;		/* when it did; 0: not yet */
+	int64_t started, linked;	/* linked: since when a link to the device is known to be up; 0: not known */
 };
 
 /* One try: a socket, connecting. 0, or -1 with bts_why(). */
@@ -428,10 +428,10 @@ static void attempt_close(struct bts *b, struct bts_attempt *at)
 }
 
 /* When the next attempt wants looking at. */
-long bts_connect_due(struct bts *b)
+int64_t bts_connect_due(struct bts *b)
 {
 	struct bts_attempt *at;
-	long first = 0, due;
+	int64_t first = 0, due;
 
 	for (at = b->attempts; at; at = at->next) {
 		if (at->pairing)
@@ -473,7 +473,7 @@ static void explain(const char *address, int e)
 void bts_connect_work(struct bts *b)
 {
 	struct bts_attempt **link, *at;
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 
 again:
 	for (link = &b->attempts; (at = *link); link = &at->next) {

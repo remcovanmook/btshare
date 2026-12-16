@@ -47,11 +47,38 @@ btshare-helper: tools/helper.c libbtshare.a
 obj/test_%: tests/test_%.c libbtshare.a
 	$(CC) $(ALL) $(LDFLAGS) -o $@ $< libbtshare.a
 
-check: obj/test_claim obj/test_keys obj/test_advert obj/test_scan
+check: obj/test_claim obj/test_dirs obj/test_keys obj/test_advert obj/test_scan
 	obj/test_claim
+	obj/test_dirs
 	obj/test_keys
 	obj/test_advert
 	obj/test_scan
+
+# Fuzzing: each target (tests/fuzz_*.c) gives made-up bytes to the code that takes bytes from a
+# device, or from a file, with the sanitizers watching. Needs clang. Every target runs for
+# FUZZ_SECONDS, starting from the examples in tests/corpus. What it finds goes to obj/corpus, its
+# log to obj/fuzz_NAME.log, and the input of a failure to obj/crash-*. A target is built from the
+# sources themselves, not from the library, so that all of it is watched.
+FUZZ_TARGETS  = sdp gatt gattc scan keys
+FUZZ_CC      ?= clang
+FUZZ_SECONDS ?= 30
+obj/fuzz_%: tests/fuzz_%.c tests/fuzz.h $(SRC) src/internal.h include/btshare.h
+	@mkdir -p obj
+	$(FUZZ_CC) $(WARN) -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+		-Iinclude -DBTS_HELPER='"$(LIBEXECDIR)/btshare-helper"' -o $@ $< $(filter-out src/$*.c,$(SRC))
+
+# One rule for each target, so that "make -j5 fuzz" runs them at the same time: each has its own
+# log and its own directory, and uses one processor.
+fuzz: $(FUZZ_TARGETS:%=fuzz-%)
+
+fuzz-%: obj/fuzz_%
+	@mkdir -p obj/corpus/$*
+	@if obj/fuzz_$* -max_total_time=$(FUZZ_SECONDS) -use_value_profile=1 -max_len=2048 -artifact_prefix=obj/ \
+		obj/corpus/$* tests/corpus/$* >obj/fuzz_$*.log 2>&1; then \
+		echo "ok: fuzz $*: `grep -o 'Done [0-9]* runs' obj/fuzz_$*.log`"; \
+	else \
+		tail -60 obj/fuzz_$*.log; echo "FAIL: fuzz $*"; exit 1; \
+	fi
 
 # The library as a small program takes it: without the kinds of item it leaves out. Two sets: what
 # btclient uses (join, scan, pairing, connections), and the least there is (join and connections).
@@ -116,5 +143,5 @@ install: all
 clean:
 	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small check-python check-lua check-go check-rust check-node check-micropython check-nimble check-bluedroid \
+.PHONY: all check fuzz check-small check-python check-lua check-go check-rust check-node check-micropython check-nimble check-bluedroid \
 	install clean

@@ -23,6 +23,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <linux/filter.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,18 +97,61 @@ void bts_watch_close(struct bts *b)
 }
 
 /*
- * A raw HCI socket on adapter INDEX that gets the commands to it, and its Command Complete,
- * Command Status and LE events. Needs CAP_NET_RAW when the filter is set; the socket keeps it.
+ * What the socket below lets through, as a program the kernel runs on every packet. The socket's
+ * own filter (HCI_FILTER) chooses kinds of packet and of event, but takes every command, and
+ * among the commands are the ones that give the adapter a device's keys. So: the advertising
+ * commands (0x2006..0x200a, 0x2036..0x2039), the Command Complete and Command Status for them,
+ * and LE Advertising Set Terminated. Nothing else, and it is locked: the helper passes the socket
+ * to a program that may not see keys, and that program cannot take the filter off.
+ *
+ * A packet starts with its kind. X is where the opcode is; a load beyond the packet drops it.
+ */
+#define ST(code, k)		{ (code), 0, 0, (k) }
+#define JMP(code, k, jt, jf)	{ BPF_JMP | (code) | BPF_K, (jt), (jf), (k) }
+static struct sock_filter watch_filter[] = {
+	/*  0 */ ST(BPF_LD | BPF_B | BPF_ABS, 0),
+	/*  1 */ JMP(BPF_JEQ, 0x01, 7, 0),	/* a command: its opcode is at 1 */
+	/*  2 */ JMP(BPF_JEQ, 0x04, 0, 19),	/* else an event */
+	/*  3 */ ST(BPF_LD | BPF_B | BPF_ABS, 1),
+	/*  4 */ JMP(BPF_JEQ, 0x0e, 6, 0),	/* Command Complete: opcode at 4 */
+	/*  5 */ JMP(BPF_JEQ, 0x0f, 7, 0),	/* Command Status: opcode at 5 */
+	/*  6 */ JMP(BPF_JEQ, 0x3e, 0, 15),	/* an LE event */
+	/*  7 */ ST(BPF_LD | BPF_B | BPF_ABS, 3),
+	/*  8 */ JMP(BPF_JEQ, 0x12, 12, 13),	/* LE Advertising Set Terminated */
+	/*  9 */ ST(BPF_LDX | BPF_IMM, 1),
+	/* 10 */ ST(BPF_JMP | BPF_JA, 3),
+	/* 11 */ ST(BPF_LDX | BPF_IMM, 4),
+	/* 12 */ ST(BPF_JMP | BPF_JA, 1),
+	/* 13 */ ST(BPF_LDX | BPF_IMM, 5),
+	/* 14 */ ST(BPF_LD | BPF_B | BPF_IND, 1),	/* the opcode's high byte: the LE commands */
+	/* 15 */ JMP(BPF_JEQ, 0x20, 0, 6),
+	/* 16 */ ST(BPF_LD | BPF_B | BPF_IND, 0),
+	/* 17 */ JMP(BPF_JGE, 0x06, 0, 4),
+	/* 18 */ JMP(BPF_JGT, 0x0a, 0, 2),
+	/* 19 */ JMP(BPF_JGE, 0x36, 0, 2),
+	/* 20 */ JMP(BPF_JGT, 0x39, 1, 0),
+	/* 21 */ ST(BPF_RET | BPF_K, 0xffff),	/* pass */
+	/* 22 */ ST(BPF_RET | BPF_K, 0),		/* drop */
+};
+
+/*
+ * A raw HCI socket on adapter INDEX that gets the advertising commands to it, their Command
+ * Complete and Command Status, and LE Advertising Set Terminated. Needs CAP_NET_RAW when the
+ * filter is set; the socket keeps it.
  */
 int bts_watch_socket(int index)
 {
 	struct sockaddr_hci a = { .hci_family = AF_BLUETOOTH, .hci_dev = (unsigned short)index, .hci_channel = HCI_CHANNEL_RAW };
 	struct hci_filter f = { .type_mask = 1 << 1 | 1 << 4, .event_mask = { 1u << 0x0e | 1u << 0x0f, 1u << (0x3e - 32) } };
-	int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, BTPROTO_HCI);
+	struct sock_fprog prog = { .len = sizeof(watch_filter) / sizeof(watch_filter[0]), .filter = watch_filter };
+	int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, BTPROTO_HCI), one = 1;
 
 	if (fd < 0)
 		return -1;
-	if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || setsockopt(fd, SOL_HCI, HCI_FILTER, &f, sizeof(f)) < 0) {
+	/* the filter before the bind: no packet arrives unfiltered */
+	if (setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &prog, sizeof(prog)) < 0 ||
+	    setsockopt(fd, SOL_SOCKET, SO_LOCK_FILTER, &one, sizeof(one)) < 0 ||
+	    bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || setsockopt(fd, SOL_HCI, HCI_FILTER, &f, sizeof(f)) < 0) {
 		close(fd);
 		return -1;
 	}
@@ -280,7 +324,7 @@ void bts_advert_work(struct bts *b)
 {
 	struct bts_item *it;
 	uint64_t ticks;
-	long now;
+	int64_t now;
 
 	if (read(b->timer, &ticks, sizeof(ticks)) < 0) { /* not due: fine */ }
 	watch_read(b);

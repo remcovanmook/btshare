@@ -35,6 +35,13 @@ int main(void)
 	bts_release(dir, "slot", a);
 	CHECK("a release removes the file", access(path, F_OK) < 0);
 
+	/* a link with a claim's name, to a file elsewhere: that file is not opened or locked */
+	if (symlink("/etc/passwd", path) < 0)
+		return 1;
+	fd = bts_claim_dead(path);
+	CHECK("a link is no claim: not dead, not alive", fd < 0 && errno != EBUSY && bts_claim_alive(path) == 0);
+	unlink(path);
+
 	/* an owner that is killed: its claim stays as a file, and the next program takes it over */
 	if (pipe(pfd) < 0)
 		return 1;

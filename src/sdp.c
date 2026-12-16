@@ -49,17 +49,20 @@ struct rec {
 
 struct bts_sdp {
 	int lfd;			/* the listener on PSM 1 while this program is the server, else -1 */
-	struct { int fd; uint16_t mtu; long idle; } clients[MAX_SDP_CLIENTS];
+	struct { int fd; uint16_t mtu; int64_t idle; } clients[MAX_SDP_CLIENTS];
 	struct rec recs[MAX_RECS];
 	int n_recs;
 	uint32_t db_state;
-	long retry;			/* when to try for the server's place again */
+	int64_t retry;			/* when to try for the server's place again */
 	int mine;			/* how many records this program has */
 	unsigned seq;
 };
 
-/* The server's state while a request is handled: one adapter's at a time. */
-static struct bts_sdp *S;
+/*
+ * The server's state while a request is handled: one adapter's at a time, in each thread. A
+ * program may have an adapter in one thread and another in the next.
+ */
+static _Thread_local struct bts_sdp *S;
 #define recs		(S->recs)
 #define n_recs		(S->n_recs)
 #define db_state	(S->db_state)
@@ -289,7 +292,7 @@ static uint8_t *cont_state(uint8_t *o, uint32_t ts, unsigned sent)
 /* One request; the response's parameters into rsp + 5, their length returned. */
 static size_t sdp_request(uint16_t mtu, const uint8_t *req, size_t n, uint8_t *rsp)
 {
-	static uint8_t whole[4096];
+	uint8_t whole[4096];
 	size_t plen = n >= 5 ? (size_t)(req[3] << 8 | req[4]) : 0, i, pl = 0, al = 0, len, total = 0, off = 0, max;
 	const uint8_t *p = req + 5, *end = req + 5 + plen, *pat = NULL, *attrs = NULL;
 	uint32_t handle = 0;
@@ -584,9 +587,9 @@ static void server_stop(struct bts *b)
 	}
 }
 
-long bts_sdp_due(struct bts *b)
+int64_t bts_sdp_due(struct bts *b)
 {
-	long due = 0;
+	int64_t due = 0;
 	int c;
 
 	if (!b->sdp)
@@ -603,7 +606,7 @@ long bts_sdp_due(struct bts *b)
 void bts_sdp_work(struct bts *b)
 {
 	struct epoll_event ev = { .events = EPOLLIN };
-	long now = bts_now_ms();
+	int64_t now = bts_now_ms();
 	int c, s;
 
 	if (!(S = b->sdp))

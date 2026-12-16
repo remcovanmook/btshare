@@ -312,7 +312,7 @@ static void interval_apply(struct bts *b)
 		snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
 		if (bts_claim_alive(path) != 1)
 			continue;
-		fd = open(path, O_RDONLY | O_CLOEXEC);
+		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 		if (fd < 0)
 			continue;
 		if (read(fd, want, sizeof(want)) == (ssize_t)sizeof(want) && want[0] >= 6 && want[0] <= want[1] && want[1] <= 3200 &&
@@ -490,32 +490,69 @@ void bts_sweep(struct bts *b)
  * The adapter's directory and what is in it. GROUP 0 or more: the directories are for that group
  * to write in (the helper does this, for the group that may run it), also where they exist.
  */
+/*
+ * Make the directory NAME in AT, if it is not there, and open it. A link in its place is not
+ * followed: who may write in AT does not choose what is changed here.
+ */
+static int dir_at(int at, const char *name, int follow)
+{
+	int fd;
+
+	if (mkdirat(at, name, 0755) < 0 && errno != EEXIST)
+		return -1;
+	fd = openat(at, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW));
+	if (fd < 0 && errno == ELOOP)
+		errno = ENOTDIR;
+	return fd;
+}
+
+/*
+ * The directories of an adapter. GROUP >= 0, from the helper, which is root: they are made the
+ * group's to write in. The one above them all stays root's, so that no member can put another
+ * directory, or a link, in an adapter's place. Owner and mode are set on the open directory,
+ * never by name: the names below are in directories that the group writes in.
+ */
 int bts_dirs(struct bts *b, const char *run_dir, long group)
 {
-	static const char *const subs[] = { "", "/member", "/adv", "/monitor", "/sdp", "/gatt", "/peer", "/use", "/interval" };
-	char path[PATH_LEN];
+	static const char *const subs[] = { "member", "adv", "monitor", "sdp", "gatt", "peer", "use", "interval" };
+	const char *what = run_dir;
+	int top = -1, ad = -1, fd, e;
 	size_t i;
 
 	if (snprintf(b->run, sizeof(b->run), "%s/%s", run_dir, b->addr_s) >= (int)sizeof(b->run)) {
 		bts_fail(ENAMETOOLONG, "%s: too long", run_dir);
 		return -1;
 	}
-	for (i = 0; i <= sizeof(subs) / sizeof(subs[0]); i++) {
-		if (i == 0)
-			snprintf(path, sizeof(path), "%s", run_dir);
-		else
-			snprintf(path, sizeof(path), "%s%s", b->run, subs[i - 1]);
-		if (mkdir(path, 0755) < 0 && errno != EEXIST) {
-			bts_fail(errno == EACCES ? EPERM : errno, errno == EACCES ? "%s: joining an adapter needs root" : "%s: %s",
-				 path, strerror(errno));
-			return -1;
+	top = dir_at(AT_FDCWD, run_dir, group < 0);
+	if (top < 0 || (group >= 0 && (fchown(top, 0, 0) < 0 || fchmod(top, 0755) < 0)))
+		goto fail;
+	what = b->run;
+	ad = dir_at(top, b->addr_s, 0);
+	if (ad < 0 || (group >= 0 && (fchown(ad, 0, (gid_t)group) < 0 || fchmod(ad, 02775) < 0)))
+		goto fail;
+	for (i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
+		fd = dir_at(ad, subs[i], 0);
+		if (fd < 0 || (group >= 0 && (fchown(fd, 0, (gid_t)group) < 0 || fchmod(fd, 02775) < 0))) {
+			e = errno;
+			if (fd >= 0)
+				close(fd);
+			errno = e;
+			goto fail;
 		}
-		if (group >= 0 && (chown(path, (uid_t)-1, (gid_t)group) < 0 || chmod(path, 02775) < 0)) {
-			bts_fail(errno, "%s: %s", path, strerror(errno));
-			return -1;
-		}
+		close(fd);
 	}
+	close(ad);
+	close(top);
 	return 0;
+fail:
+	e = errno;
+	bts_fail(e == EACCES ? EPERM : e, e == EACCES ? "%s: joining an adapter needs root" : "%s: %s", what, strerror(e));
+	if (ad >= 0)
+		close(ad);
+	if (top >= 0)
+		close(top);
+	errno = e == EACCES ? EPERM : e;
+	return -1;
 }
 
 static int name_ok(const char *s)

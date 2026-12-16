@@ -103,27 +103,64 @@ static int known(const struct keys *k, const uint8_t addr[6])
 	return 0;
 }
 
+/*
+ * A device's file, whole, as a string: its length, or -1. bluetoothd's files have more than keys
+ * in them, and the keys may come last: a file that does not fit is not read in part.
+ */
+#define INFO_MAX	16384
+static ssize_t read_info(const char *path, char text[INFO_MAX])
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n, got = 0;
+
+	if (fd < 0)
+		return -1;
+	while ((n = read(fd, text + got, (size_t)(INFO_MAX - got))) > 0)
+		got += n;
+	close(fd);
+	if (n < 0 || got == INFO_MAX) {
+		errno = n < 0 ? errno : EFBIG;
+		return -1;
+	}
+	text[got] = 0;
+	return got;
+}
+
+/* Write LEN bytes of TEXT as the file PATH: all of it or, when anything fails, the file as it was. */
+static int write_info(const char *path, const char *text, size_t len)
+{
+	char tmp[PATH_LEN + 8];
+	int fd, e;
+
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (fd < 0)
+		return -1;
+	if (write(fd, text, len) != (ssize_t)len || fsync(fd) < 0 || rename(tmp, path) < 0) {
+		e = errno;
+		close(fd);
+		unlink(tmp);
+		errno = e;
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
 /* One device's keys, as bluetoothd's load_devices() takes them from its file. */
 static void load_device(struct keys *k, const char *dir, const char *peer)
 {
 	static const char *const groups[] = { "LongTermKey", "PeripheralLongTermKey", "SlaveLongTermKey" };
-	char text[4096], path[PATH_LEN];
+	char text[INFO_MAX], path[PATH_LEN];
 	uint8_t addr[7], val[16];
 	const char *v;
-	ssize_t n;
-	int fd, i, before = k->n_lk + k->n_ltk + k->n_irk;
+	int i, before = k->n_lk + k->n_ltk + k->n_irk;
 
 	if (bts_addr_parse(peer, addr) < 0 || known(k, addr) || k->n_dev >= MAX_DEVICES ||
 	    snprintf(path, sizeof(path), "%s/%s/info", dir, peer) >= (int)sizeof(path))
 		return;
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
+	if (read_info(path, text) <= 0)
 		return;
-	n = read(fd, text, sizeof(text) - 1);
-	close(fd);
-	if (n <= 0)
-		return;
-	text[n] = 0;
 	v = info_get(text, "General", "AddressType");
 	addr[6] = v && !strncmp(v, "static", 6) ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC;
 
@@ -172,23 +209,16 @@ unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *devic
 {
 	static const char *const groups[] = { "PeripheralLongTermKey", "SlaveLongTermKey", "LongTermKey" };
 	const char *stores[2] = { key_dir, strcmp(key_dir, BLUEZ_KEYS) ? BLUEZ_KEYS : NULL };
-	char text[4096], path[PATH_LEN];
+	char text[INFO_MAX], path[PATH_LEN];
 	uint8_t val[16];
 	unsigned out = 0, t;
-	ssize_t n;
-	int fd, s, i;
+	int s, i;
 
 	for (s = 0; s < 2 && !out; s++) {
 		if (!stores[s] || snprintf(path, sizeof(path), "%s/%s/%s/info", stores[s], adapter, device) >= (int)sizeof(path))
 			continue;
-		fd = open(path, O_RDONLY | O_CLOEXEC);
-		if (fd < 0)
+		if (read_info(path, text) <= 0)
 			continue;
-		n = read(fd, text, sizeof(text) - 1);
-		close(fd);
-		if (n <= 0)
-			continue;
-		text[n] = 0;
 		if (info_key(text, "LinkKey", val) == 0) {
 			t = (unsigned)info_num(text, "LinkKey", "Type", 0);
 			out |= BTS_KEY_PRESENT | (t == 5 || t == 8 ? BTS_KEY_AUTH : 0) | (t == 7 || t == 8 ? BTS_KEY_SC : 0) | 16u << 8;
@@ -337,7 +367,7 @@ static int lock_keys(const char *run)
 	int fd;
 
 	snprintf(lock, sizeof(lock), "%s/keys.lock", run);
-	fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	fd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);	/* the group writes in this directory */
 	if (fd >= 0 && flock(fd, LOCK_EX) < 0) {
 		close(fd);
 		fd = -1;
@@ -388,7 +418,7 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 	char text[2048], path[PATH_LEN], peer[18], *p = text;
 	const uint8_t *id = k->n_ltk ? k->ltk[0].addr : k->has_lk ? k->lk.addr : k->peer;
 	int type = k->n_ltk ? k->ltk[0].addr[6] : k->peer[6];
-	int fd, lock, i, r = -1;
+	int lock, i, r = -1;
 
 	if (k->n_ltk > 2 || (!k->n_ltk && !k->has_lk)) {
 		bts_fail(EINVAL, "no keys to store");
@@ -427,7 +457,7 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 	{
 		static const char *const le[] = { "LongTermKey", "PeripheralLongTermKey", "SlaveLongTermKey", "IdentityResolvingKey" };
 		const char *stores[2] = { key_dir, strcmp(key_dir, BLUEZ_KEYS) ? BLUEZ_KEYS : NULL };
-		char old[4096];
+		char old[INFO_MAX];
 		ssize_t n = 0;
 		int s;
 
@@ -435,13 +465,10 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 			if (!stores[s])
 				continue;
 			snprintf(path, sizeof(path), "%s/%s/%s/info", stores[s], adapter, peer);
-			fd = open(path, O_RDONLY | O_CLOEXEC);
-			if (fd < 0)
-				continue;
-			n = read(fd, old, sizeof(old) - 1);
-			close(fd);
+			n = read_info(path, old);
 		}
-		old[n > 0 ? n : 0] = 0;
+		if (n <= 0)
+			old[0] = 0;
 		if (!k->has_lk)
 			p = carry(p, text + sizeof(text), old, "LinkKey");
 		for (i = 0; !k->n_ltk && i < 4; i++)
@@ -453,15 +480,10 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, peer);
 	mkdir(path, 0700);
 	snprintf(path, sizeof(path), "%s/%s/%s/info", key_dir, adapter, peer);
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-	if (fd < 0)
+	/* in one step: a machine that loses power here keeps the keys the device had */
+	r = write_info(path, text, (size_t)(p - text));
+	if (r < 0)
 		bts_fail(errno, "%s: %s", path, strerror(errno));
-	else {
-		r = write(fd, text, (size_t)(p - text)) == p - text ? 0 : -1;
-		if (r < 0)
-			bts_fail(errno, "%s: %s", path, strerror(errno));
-		close(fd);
-	}
 	close(lock);
 	return r;
 }
@@ -533,20 +555,13 @@ static int key_group(const char *line)
  */
 static int strip_keys(const char *adapter, const char *device)
 {
-	char text[8192], out[8192], path[PATH_LEN], tmp[PATH_LEN + 8], *o = out;
+	char text[INFO_MAX], out[INFO_MAX], path[PATH_LEN], *o = out;
 	const char *q, *e;
-	int fd, in = 0, had = 0;
-	ssize_t n;
+	int in = 0, had = 0;
 
 	snprintf(path, sizeof(path), "%s/%s/%s/info", BLUEZ_KEYS, adapter, device);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
+	if (read_info(path, text) < 0)	/* EFBIG: larger than a device's file is, and left alone */
 		return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
-	n = read(fd, text, sizeof(text));
-	close(fd);
-	if (n < 0 || n == (ssize_t)sizeof(text))
-		return -1;	/* larger than a device's file is: left alone */
-	text[n] = 0;
 	for (q = text; *q; q = *e ? e + 1 : e) {
 		for (e = q; *e && *e != '\n'; e++)
 			;
@@ -564,17 +579,7 @@ static int strip_keys(const char *adapter, const char *device)
 		return 0;
 	while (o - out >= 2 && o[-1] == '\n' && o[-2] == '\n')
 		o--;
-	snprintf(tmp, sizeof(tmp), "%s.btshare", path);
-	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-	if (fd < 0)
-		return -1;
-	if (write(fd, out, (size_t)(o - out)) != o - out || rename(tmp, path) < 0) {
-		close(fd);
-		unlink(tmp);
-		return -1;
-	}
-	close(fd);
-	return 0;
+	return write_info(path, out, (size_t)(o - out));
 }
 
 /*

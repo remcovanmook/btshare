@@ -38,6 +38,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: make check CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 
+  # made-up bytes for the code that takes bytes from a device: a short run of every fuzz target
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -j4 fuzz FUZZ_SECONDS=20
+
   # the library without the kinds of item a small program leaves out: it must still compile and link
   small:
     runs-on: ubuntu-24.04
