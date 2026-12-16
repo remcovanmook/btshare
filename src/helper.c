@@ -83,6 +83,10 @@ int bts_helper(const char *action, int index, int *count)
 	close(sv[0]);
 	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
 		;
+	if (fd < 0 && WIFEXITED(status) && WEXITSTATUS(status) == 3) {
+		bts_fail(EBUSY, "bluetoothd, or another program that does not share it, looks after adapter hci%d", index);
+		return -1;
+	}
 	if (fd < 0) {
 		bts_fail(!strcmp(action, "sdp") ? EADDRINUSE : EPERM, "%s did not pass a socket (is it installed setuid root, for your group?)", path);
 		return -1;

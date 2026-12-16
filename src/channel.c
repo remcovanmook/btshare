@@ -67,6 +67,7 @@ static int bind_here(struct bts *b, int fd, enum bts_transport transport, unsign
 	return bind(fd, (struct sockaddr *)&a, sizeof(a));
 }
 
+#ifndef BTS_NO_LISTEN
 /* ---- listeners ---- */
 
 struct bts_item *bts_listen_add(struct bts *b, const struct bts_listen *l)
@@ -192,6 +193,8 @@ again:
 		goto again;	/* this listener may have more */
 	}
 }
+
+#endif
 
 /* ---- connections ---- */
 
