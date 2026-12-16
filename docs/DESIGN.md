@@ -331,11 +331,12 @@ There are modules for five languages in `bindings/`. Each has the same calls as 
 
 | Language | How it gets the library | A channel is |
 |---|---|---|
-| Python | It loads the shared library. Nothing is compiled. It also has the GATT client and a backend for bleak. | a Python socket |
+| Python | It loads the shared library. Nothing is compiled. It also has a backend for bleak. | a Python socket |
 | Lua 5.4 | A C module that holds the library. | a file descriptor, with `read`, `write` and `close` |
 | Go | The C sources are compiled in through cgo. | an `*os.File` |
 | Rust | The crate's build compiles the C sources in. | an `OwnedFd` |
 | Node.js | A native addon that holds the library, watched in Node's own event loop. | a `Channel` that emits `'data'` |
+| MicroPython | A C module that is built into MicroPython, with the library linked in. | a file descriptor, with the module's `read` and `write` |
 
 A module describes the header's structures in its own way. `tests/abi.c` prints their layout as the C compiler has it, and the Python and Rust tests compare their description with that. A change in `btshare.h` that a module does not follow fails its test.
 
@@ -370,7 +371,6 @@ Not built:
 - **The other messages on the peer socket**: telling the other programs that keys changed, asking before a change that affects everyone, and status. Programs load the keys before each connection, so the first is not needed for that.
 - **The GATT database hash and "robust caching".** A bonded device that subscribed to Service Changed is told of a change when it comes back; one that relies on the hash is not.
 - **GATT indications** from the library's own server: a characteristic that indicates is served as one that notifies.
-- **The GATT client in the modules for Lua, Go, Rust and Node.** It is in the C library and in the Python module.
 - **Scanning for classic Bluetooth devices.**
 
 Not tested:

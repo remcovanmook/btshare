@@ -6,6 +6,7 @@
 //   bt.advertise({ name: 'my-name', connectable: true })
 //   bt.scan({ active: true, found: d => console.log(d.address, d.name) })
 //   const channel = await bt.connect({ address: 'AA:BB:CC:DD:EE:FF', number: 0x80 })
+//   const client = await bt.gattConnect({ address: 'AA:BB:CC:DD:EE:FF' })
 //
 // The functions that a program gives are called from Node's event loop, like any other callback.
 // README.md has the rest.
@@ -53,6 +54,102 @@ class Channel extends EventEmitter {
   }
 }
 
+// A UUID as people write it: all 128 bits, in lower case.
+function uuidString (b) {
+  if (!b) return null
+  if (b.length === 2) return `0000${b.toString('hex')}-0000-1000-8000-00805f9b34fb`
+  const h = b.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`
+}
+
+// What a device's answer to a read, write or subscribe means: nothing when it went, else the Error.
+function refusal (status) {
+  if (status === 0) return null
+  const e = new Error(status > 0 ? `the device refused (ATT error 0x${status.toString(16).padStart(2, '0')})` : 'the connection has gone')
+  e.errno = status > 0 ? 5 : 107 // EIO, ENOTCONN
+  e.status = status
+  return e
+}
+
+function notThere () {
+  const e = new Error('the GATT connection is not there')
+  e.errno = 107
+  return e
+}
+
+// A connection to another device's GATT server; Adapter.gattConnect() makes one.
+//
+// characteristics is what the device has: [{ handle, properties, uuid, serviceUuid, serviceHandle }],
+// and descriptors what says more about them: [{ handle, characteristic, uuid }]. read, write and
+// subscribe take a handle and give a promise, which is rejected with .status when the device
+// refuses (its ATT error code) or the connection has gone (-1). It emits 'notify' (handle, data)
+// and 'disconnect', when the connection has gone from the other side.
+class GattClient extends EventEmitter {
+  constructor (adapter, address) {
+    super()
+    this.address = address
+    this.characteristics = []
+    this.descriptors = []
+    this.mtu = 23
+    this._a = adapter
+    this._g = null
+    this._reject = null
+  }
+
+  get connected () { return this._g !== null }
+
+  // The connection is there: what the device has is read once, it does not change.
+  _ready (g) {
+    const table = native.gattcTable(g)
+    this._g = g
+    this.mtu = table.mtu
+    this.characteristics = table.characteristics.map(c => ({ ...c, uuid: uuidString(c.uuid), serviceUuid: uuidString(c.serviceUuid) }))
+    this.descriptors = table.descriptors.map(d => ({ ...d, uuid: uuidString(d.uuid) }))
+  }
+
+  // It is over, from whichever side: true the first time.
+  _ended () {
+    if (!this._a) return false
+    this._g = null
+    this._a._clients.delete(this)
+    this._a._hold(-1)
+    this._a = null
+    return true
+  }
+
+  _ask (ask) {
+    return new Promise((resolve, reject) => {
+      if (!this._g) throw notThere()
+      ask(this._g, (status, value) => {
+        const e = refusal(status)
+        if (e) reject(e)
+        else resolve(value)
+      })
+    })
+  }
+
+  // The value of a characteristic or a descriptor: a promise of the Buffer.
+  read (handle) {
+    return this._ask((g, done) => native.gattcRead(g, handle, done))
+  }
+
+  // Without an answer the data is sent and not confirmed, and has to fit in a packet: mtu - 3 bytes.
+  write (handle, data, withAnswer = true) {
+    return this._ask((g, done) => native.gattcWrite(g, handle, Buffer.isBuffer(data) ? data : Buffer.from(data), !!withAnswer, done))
+  }
+
+  // Ask for a characteristic's notifications, or with on false, stop them.
+  subscribe (handle, on = true) {
+    return this._ask((g, done) => native.gattcSubscribe(g, handle, !!on, done))
+  }
+
+  // End it from this side. What still waits for an answer is rejected; 'disconnect' is not emitted.
+  close () {
+    if (this._g) native.gattcClose(this._g)
+    this._ended()
+  }
+}
+
 class Item {
   constructor (adapter, handle) {
     this._a = adapter
@@ -82,6 +179,7 @@ class Adapter {
   constructor (options) {
     this._b = native.join(options)
     this._items = new Set()
+    this._clients = new Set() // GATT clients, alive until they have ended, whatever the program keeps
     this._waiting = 0
   }
 
@@ -168,14 +266,46 @@ class Adapter {
     })
   }
 
+  // Connect to a device's GATT server and read what it has: a promise of the GattClient.
+  // { address, random, encrypted, pair }, or the address alone.
+  gattConnect (o) {
+    if (typeof o === 'string') o = { address: o }
+    return new Promise((resolve, reject) => {
+      const client = new GattClient(this, o.address)
+      const g = native.gattConnect(this._b, {
+        address: o.address,
+        random: o.random,
+        encrypted: o.encrypted,
+        pair: o.pair,
+        connected: err => {
+          client._reject = null
+          if (err) { client._ended(); reject(err); return }
+          try { client._ready(g) } catch (e) { client.close(); reject(e); return }
+          resolve(client)
+        },
+        disconnected: () => { if (client._ended()) client.emit('disconnect') },
+        notified: (handle, data) => client.emit('notify', handle, data)
+      })
+      client._reject = reject // for a leave while it connects: the library says nothing then
+      this._clients.add(client)
+      this._hold(1)
+    })
+  }
+
   forget (address) { native.forget(this._b, address) }
 
   leave () {
     if (!this._b) return
     for (const item of this._items) item._h = null // the library removes them with the adapter
     this._items.clear()
-    native.leave(this._b)
+    const clients = [...this._clients]
+    native.leave(this._b) // the library ends its GATT clients without a word; their requests that wait are rejected
     this._b = null
+    for (const client of clients) {
+      const reject = client._reject
+      client._ended()
+      if (reject) reject(notThere())
+    }
   }
 }
 
@@ -184,4 +314,7 @@ class Adapter {
 // (EADDRINUSE) when bluetoothd or another program that does not share has the adapter.
 function join (options) { return new Adapter(options) }
 
-module.exports = { join, Adapter, Item, Channel, abi: native.abi }
+// What a characteristic's properties, a number, are made of.
+const properties = { read: 0x02, writeNoAnswer: 0x04, write: 0x08, notify: 0x10, indicate: 0x20 }
+
+module.exports = { join, Adapter, Item, Channel, GattClient, properties, abi: native.abi }

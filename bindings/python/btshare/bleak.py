@@ -13,8 +13,7 @@ the program ends. configure() chooses the adapter and the name before that.
 
 It works with bleak 0.22 and with bleak 1.0 and later, which differ in what a backend looks like.
 
-What bleak has and this backend has not: descriptors (they are not read or written, apart from
-the one a subscription goes through), and a pairing that a person confirms.
+What bleak has and this backend has not: a pairing that a person confirms.
 """
 import asyncio
 import atexit
@@ -24,6 +23,7 @@ import uuid as _uuid_module
 
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak.backends.client import BaseBleakClient
+from bleak.backends.descriptor import BleakGATTDescriptor
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData, BaseBleakScanner
 from bleak.backends.service import BleakGATTService, BleakGATTServiceCollection
@@ -130,6 +130,9 @@ _FILLED_IN = "handle" in inspect.signature(BleakGATTCharacteristic.__init__).par
 _KEYED = "key" in inspect.signature(BaseBleakScanner.create_or_update_device).parameters
 
 if _FILLED_IN:
+    def _descriptor(remote, characteristic):
+        return BleakGATTDescriptor(remote, remote.handle, remote.uuid, characteristic)
+
     def _service(handle, uuid):
         return BleakGATTService(None, handle, uuid)
 
@@ -179,13 +182,40 @@ else:
 
         @property
         def descriptors(self):
-            return []
+            return self.__dict__.setdefault("_descs", [])
 
         def get_descriptor(self, specifier):
+            for d in self.descriptors:
+                if specifier in (d.handle, d.uuid):
+                    return d
             return None
 
         def add_descriptor(self, descriptor):
-            raise NotImplementedError("this backend has no descriptors")
+            self.descriptors.append(descriptor)
+
+    class _Descriptor(BleakGATTDescriptor):
+        def __init__(self, remote, characteristic):
+            super().__init__(remote)
+            self._characteristic = characteristic
+
+        @property
+        def characteristic_uuid(self):
+            return self._characteristic.uuid
+
+        @property
+        def characteristic_handle(self):
+            return self._characteristic.handle
+
+        @property
+        def uuid(self):
+            return self.obj.uuid
+
+        @property
+        def handle(self):
+            return self.obj.handle
+
+    def _descriptor(remote, characteristic):
+        return _Descriptor(remote, characteristic)
 
     def _service(handle, uuid):
         return _Service(handle, uuid)
@@ -231,12 +261,16 @@ class BleakClientBtshare(BaseBleakClient):
         except btshare.BtshareError as e:
             raise BleakError(str(e)) from e
         self.services = BleakGATTServiceCollection()
-        services = {}
+        services, chars = {}, {}
         for remote in self._client.characteristics:
             if remote.service_handle not in services:
                 services[remote.service_handle] = _service(remote.service_handle, remote.service_uuid)
                 self.services.add_service(services[remote.service_handle])
-            self.services.add_characteristic(_characteristic(remote, lambda: self.mtu_size - 3, services[remote.service_handle]))
+            chars[remote.handle] = _characteristic(remote, lambda: self.mtu_size - 3, services[remote.service_handle])
+            self.services.add_characteristic(chars[remote.handle])
+        for remote in self._client.descriptors:
+            if remote.characteristic_handle in chars:
+                self.services.add_descriptor(_descriptor(remote, chars[remote.characteristic_handle]))
 
     async def connect(self, pair=False, **kwargs):
         if self.is_connected:
@@ -316,8 +350,15 @@ class BleakClientBtshare(BaseBleakClient):
         except btshare.BtshareError as e:
             raise BleakError(str(e)) from e
 
-    async def read_gatt_descriptor(self, handle, **kwargs):
-        raise NotImplementedError("this backend does not read descriptors")
+    async def read_gatt_descriptor(self, descriptor, **kwargs):
+        # bleak 1.0 and later give the descriptor, bleak before it its handle
+        try:
+            return bytearray(await self._connected().read_async(getattr(descriptor, "handle", descriptor)))
+        except btshare.BtshareError as e:
+            raise BleakError(str(e)) from e
 
-    async def write_gatt_descriptor(self, handle, data):
-        raise NotImplementedError("this backend does not write descriptors")
+    async def write_gatt_descriptor(self, descriptor, data):
+        try:
+            await self._connected().write_async(getattr(descriptor, "handle", descriptor), bytes(data), with_answer=True)
+        except btshare.BtshareError as e:
+            raise BleakError(str(e)) from e

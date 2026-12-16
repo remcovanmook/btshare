@@ -4,20 +4,82 @@
 // Needs root, or btshare's helper.
 //
 //   demo ADAPTER [DEVICE PSM]
-use std::cell::RefCell;
+//   demo gattc ADAPTER ADDRESS [random]
+//
+// The second is a GATT client: it prints what the device has, reads what can be read, and prints
+// the notifications of some seconds. "random" is for a device with an LE random address.
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use btshare::{Adapter, Advert, Characteristic, Config, Listen, Scan, Target, Uuid};
+use btshare::{Adapter, Advert, Characteristic, Config, GattTarget, Listen, Scan, Target, Uuid};
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn gattc(adapter: &str, address: &str, random: bool) -> Result<(), btshare::Error> {
+    let bt = Adapter::join(Config { name: "rustdemo", adapter: Some(adapter), ..Default::default() })?;
+    println!("joined {} hci{}", bt.address(), bt.index());
+    let client = bt.gatt_connect_wait(GattTarget { address, random, ..Default::default() }, Duration::from_secs(40))?;
+    println!("connected to {}, packets of {} bytes", client.address(), client.mtu());
+    for c in client.characteristics() {
+        let can: Vec<&str> = [(c.readable(), "read"), (c.writable_without_answer(), "write-without-answer"), (c.writable(), "write"), (c.notifies(), "notify")]
+            .iter()
+            .filter(|p| p.0)
+            .map(|p| p.1)
+            .collect();
+        println!("characteristic {:#06x} {} {:?}, in service {} at {:#06x}", c.handle, c.uuid, can, c.service_uuid, c.service_handle);
+    }
+    for d in client.descriptors() {
+        println!("descriptor {:#06x} {}, of characteristic {:#06x}", d.handle, d.uuid, d.characteristic);
+    }
+
+    client.on_notify(|handle, data| println!("notification of {handle:#06x}: {}", hex(data)));
+    let gone = Rc::new(Cell::new(false));
+    let flag = gone.clone();
+    client.on_disconnect(move || {
+        println!("the device has gone");
+        flag.set(true);
+    });
+    for c in client.characteristics() {
+        let handle = c.handle;
+        if c.readable() {
+            let asked = client.read(handle, move |r| match r {
+                Ok(value) => println!("read {handle:#06x}: {} {:?}", hex(&value), String::from_utf8_lossy(&value)),
+                Err(e) => println!("read {handle:#06x}: {e}"),
+            });
+            if let Err(e) = asked {
+                println!("read {handle:#06x}: {e}");
+            }
+        }
+        if c.notifies() {
+            let asked = client.subscribe(handle, true, move |r| match r {
+                Ok(()) => println!("subscribed to {handle:#06x}"),
+                Err(e) => println!("subscribe to {handle:#06x}: {e}"),
+            });
+            if let Err(e) = asked {
+                println!("subscribe to {handle:#06x}: {e}");
+            }
+        }
+    }
+    bt.run(Some(Duration::from_secs(6)), || gone.get())?;
+    client.close();
+    println!("closed");
+    Ok(())
+}
 
 fn main() -> Result<(), btshare::Error> {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 2 {
-        eprintln!("usage: demo ADAPTER [DEVICE PSM]");
+    if args.len() < 2 || (args[1] == "gattc" && args.len() < 4) {
+        eprintln!("usage: demo ADAPTER [DEVICE PSM]\n       demo gattc ADAPTER ADDRESS [random]");
         std::process::exit(2);
+    }
+    if args[1] == "gattc" {
+        return gattc(&args[2], &args[3], args.get(4).is_some_and(|a| a == "random"));
     }
     let bt = Adapter::join(Config { name: "rustdemo", adapter: Some(&args[1]), ..Default::default() })?;
     println!("joined {} hci{}, keys for {} devices", bt.address(), bt.index(), bt.keys());

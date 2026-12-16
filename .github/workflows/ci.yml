@@ -68,6 +68,13 @@ jobs:
       - run: make check-rust
       - run: make check-node NODE_INC="$(dirname "$(dirname "$(which node)")")/include/node"
 
+  micropython:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: make check-micropython
+
   # programs written for other stacks: each layer builds one of that stack's own examples, unchanged
   compat:
     runs-on: ubuntu-24.04

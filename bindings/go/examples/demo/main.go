@@ -5,6 +5,12 @@
 // to it. Needs root, or btshare's helper.
 //
 //	demo ADAPTER [DEVICE PSM]
+//
+// As a GATT client it connects to a device, prints what the device has, reads what can be read,
+// and prints the notifications of about 6 seconds. RANDOM is the word "random", for a device with
+// an LE random address.
+//
+//	demo gattc ADAPTER ADDRESS [RANDOM]
 package main
 
 import (
@@ -16,9 +22,70 @@ import (
 	btshare "github.com/remcovanmook/btshare/bindings/go"
 )
 
+func gattc(adapter, address string, random bool) int {
+	bt, err := btshare.Join(btshare.Config{Name: "godemo", Adapter: adapter, OnAdapter: func(s string) { fmt.Println("adapter", s) }})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "demo:", err)
+		return 1
+	}
+	defer bt.Leave()
+	fmt.Printf("joined %s hci%d\n", bt.Address(), bt.Index())
+
+	gone := false
+	c, err := bt.GattConnectWait(btshare.GattTarget{Address: address, Random: random,
+		OnNotify:     func(handle uint, data []byte) { fmt.Printf("notification of %#06x: %q\n", handle, data) },
+		OnDisconnect: func() { gone = true; fmt.Println("the device has gone") },
+	}, 40*time.Second)
+	if err != nil {
+		fmt.Println("gatt connect:", err)
+		return 1
+	}
+	fmt.Printf("connected to %s, packets of %d bytes\n", c.Address, c.MTU())
+	for _, ch := range c.Characteristics() {
+		fmt.Printf("characteristic %#06x %s [%s] in service %s at %#06x\n", ch.Handle, ch.UUID, ch.Properties, ch.ServiceUUID, ch.ServiceHandle)
+	}
+	for _, d := range c.Descriptors() {
+		fmt.Printf("descriptor %#06x %s of characteristic %#06x\n", d.Handle, d.UUID, d.Characteristic)
+	}
+	for _, ch := range c.Characteristics() {
+		handle := ch.Handle
+		if ch.Properties&btshare.PropRead != 0 {
+			err := c.Read(handle, func(data []byte, err error) {
+				if err != nil {
+					fmt.Printf("read of %#06x: %v\n", handle, err)
+				} else {
+					fmt.Printf("read of %#06x: %q\n", handle, data)
+				}
+			})
+			if err != nil {
+				fmt.Printf("read of %#06x: %v\n", handle, err)
+			}
+		}
+		if ch.Properties&(btshare.PropNotify|btshare.PropIndicate) != 0 {
+			err := c.Subscribe(handle, true, func(err error) {
+				if err != nil {
+					fmt.Printf("subscription to %#06x: %v\n", handle, err)
+				} else {
+					fmt.Printf("subscribed to %#06x\n", handle)
+				}
+			})
+			if err != nil {
+				fmt.Printf("subscription to %#06x: %v\n", handle, err)
+			}
+		}
+	}
+	bt.Run(6*time.Second, func() bool { return gone })
+	c.Close()
+	bt.Run(200*time.Millisecond, nil) // the library ends the connection from here
+	return 0
+}
+
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: demo ADAPTER [DEVICE PSM]")
+	if len(os.Args) >= 4 && os.Args[1] == "gattc" {
+		os.Exit(gattc(os.Args[2], os.Args[3], len(os.Args) >= 5 && os.Args[4] == "random"))
+	}
+	if len(os.Args) < 2 || os.Args[1] == "gattc" {
+		fmt.Fprintln(os.Stderr, "usage: demo ADAPTER [DEVICE PSM]\n       demo gattc ADAPTER ADDRESS [random]")
 		os.Exit(2)
 	}
 	bt, err := btshare.Join(btshare.Config{Name: "godemo", Adapter: os.Args[1], OnAdapter: func(s string) { fmt.Println("adapter", s) }})

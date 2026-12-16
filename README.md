@@ -18,7 +18,7 @@ The library is young. It has been tested on one kernel and one adapter, with two
 - **Be a GATT client**: connect to another device's GATT server, read what it has, and read, write and subscribe.
 - **Work without root**, for the members of one group, through a small helper.
 
-It can be used from C, and from Python, Lua, Go, Rust and Node.js (see "Other languages" below). btclient, the small console client of [bt-console](https://github.com/remcovanmook/bt-console), uses it.
+It can be used from C, and from Python, Lua, Go, Rust, Node.js and MicroPython (see "Other languages" below). btclient, the small console client of [bt-console](https://github.com/remcovanmook/bt-console), uses it.
 
 The "Limits" section of [docs/DESIGN.md](docs/DESIGN.md) lists what is not built, not tested and still to decide.
 
@@ -100,6 +100,7 @@ bts_leave(b);
 - **Go**: [bindings/go](bindings/go/README.md). A cgo package with the library compiled in.
 - **Rust**: [bindings/rust](bindings/rust/README.md). A crate with the library compiled in.
 - **Node.js**: [bindings/node](bindings/node/README.md). An addon that holds the library.
+- **MicroPython**: [bindings/micropython](bindings/micropython/README.md). A C module that is built into MicroPython, for its ports that run on Linux.
 
 None of them is published to a package registry yet: they are used from a checkout of this repository.
 

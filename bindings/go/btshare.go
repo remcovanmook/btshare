@@ -78,6 +78,15 @@ func ParseUUID(s string) (UUID, error) {
 	return b, nil
 }
 
+// String is the UUID as it is written: "180f", or "6e400001-b5a3-f393-e0a9-e50e24dcca9e".
+func (u UUID) String() string {
+	h := hex.EncodeToString(u)
+	if len(u) != 16 {
+		return h
+	}
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
 func (u UUID) reversed() []byte {
 	r := make([]byte, len(u))
 	for i := range u {
@@ -102,6 +111,7 @@ type Adapter struct {
 	onAdapter func(string)
 	items     map[*Item]struct{}
 	pending   map[cgo.Handle]struct{}
+	clients   map[*GattClient]struct{}
 }
 
 // Item is something that was added: an advertisement, a scan, a listener, a pairing window, a GATT service.
@@ -122,7 +132,7 @@ type Item struct {
 // Join joins an adapter. The error is an *Error; with errno EADDRINUSE when bluetoothd or another
 // program that does not share has the adapter.
 func Join(c Config) (*Adapter, error) {
-	a := &Adapter{onAdapter: c.OnAdapter, items: map[*Item]struct{}{}, pending: map[cgo.Handle]struct{}{}}
+	a := &Adapter{onAdapter: c.OnAdapter, items: map[*Item]struct{}{}, pending: map[cgo.Handle]struct{}{}, clients: map[*GattClient]struct{}{}}
 	a.h = cgo.NewHandle(a)
 	name := C.CString(c.Name)
 	defer C.free(unsafe.Pointer(name))
@@ -153,8 +163,13 @@ func (a *Adapter) Leave() {
 	if a.b == nil {
 		return
 	}
-	C.bts_leave(a.b)
+	C.bts_leave(a.b) // the GATT clients' open requests are answered from here: the connection has gone
 	a.b = nil
+	for c := range a.clients {
+		c.g = nil
+		c.h.Delete()
+	}
+	a.clients = nil
 	for it := range a.items {
 		it.it = nil
 		it.h.Delete()
@@ -528,6 +543,295 @@ func (a *Adapter) Forget(address string) error {
 	return nil
 }
 
+// Properties is what a characteristic of another device can do, as the device says.
+type Properties uint
+
+const (
+	PropRead          Properties = 0x02
+	PropWriteNoAnswer Properties = 0x04
+	PropWrite         Properties = 0x08
+	PropNotify        Properties = 0x10
+	PropIndicate      Properties = 0x20
+)
+
+func (p Properties) String() string {
+	var names []string
+	for _, n := range []struct {
+		bit  Properties
+		name string
+	}{{PropRead, "read"}, {PropWriteNoAnswer, "write-without-response"}, {PropWrite, "write"}, {PropNotify, "notify"}, {PropIndicate, "indicate"}} {
+		if p&n.bit != 0 {
+			names = append(names, n.name)
+		}
+	}
+	return strings.Join(names, ",")
+}
+
+// RemoteCharacteristic is a characteristic of another device, as its GATT server describes it.
+type RemoteCharacteristic struct {
+	Handle        uint // of its value: what Read, Write and Subscribe take
+	Properties    Properties
+	UUID          UUID
+	ServiceUUID   UUID // the service it is in
+	ServiceHandle uint
+}
+
+// Descriptor says more about a characteristic of another device. It is read and written by its
+// handle, as a characteristic's value is.
+type Descriptor struct {
+	Handle         uint
+	Characteristic uint // the handle of the characteristic it belongs to
+	UUID           UUID
+}
+
+// ATTError is a device's refusal of a read, a write or a subscription: its error code, such as
+// 0x05 for "insufficient authentication".
+type ATTError byte
+
+func (e ATTError) Error() string {
+	names := map[ATTError]string{0x01: "invalid handle", 0x02: "read not permitted", 0x03: "write not permitted",
+		0x05: "insufficient authentication", 0x06: "request not supported", 0x08: "insufficient authorization",
+		0x0a: "attribute not found", 0x0d: "invalid attribute value length", 0x0f: "insufficient encryption"}
+	if n, ok := names[e]; ok {
+		return fmt.Sprintf("the device refused the request: %s (ATT error %#02x)", n, byte(e))
+	}
+	return fmt.Sprintf("the device refused the request: ATT error %#02x", byte(e))
+}
+
+// GattTarget is a device whose GATT server to connect to.
+type GattTarget struct {
+	Address      string
+	Random       bool // an LE random address: a scan says so
+	Encrypted    bool
+	Pair         bool // pair first, if the devices are not paired
+	OnNotify     func(handle uint, data []byte)
+	OnDisconnect func()
+}
+
+// GattClient is a connection to another device's GATT server. GattConnect makes one.
+//
+// Read, Write and Subscribe take a characteristic's handle, and a function (or nil) that hears
+// from Dispatch how it went: nil, an ATTError when the device refused, or an *Error when the
+// connection has gone. OnNotify and OnDisconnect may be set at any time. After Close, and after
+// OnDisconnect, every call returns an *Error with ENOTCONN.
+type GattClient struct {
+	Address      string
+	OnNotify     func(handle uint, data []byte) // a notification or an indication of a characteristic
+	OnDisconnect func()                         // the connection has gone; not called after Close or Leave
+
+	a     *Adapter
+	g     *C.struct_bts_gattc // nil when the library's client is not there (any more)
+	h     cgo.Handle
+	done  func(*GattClient, error)
+	chrcs []RemoteCharacteristic
+	descs []Descriptor
+	mtu   uint
+}
+
+type gattRequest struct {
+	c    *GattClient
+	read func([]byte, error)
+	done func(error)
+}
+
+// GattConnect starts a connection to a device's GATT server, and reads what the device has. Done is
+// called from Dispatch with the client, or with an *Error. The kernel lets one program at a time
+// be the GATT client of a device: a second one gets EBUSY.
+func (a *Adapter) GattConnect(t GattTarget, done func(client *GattClient, err error)) error {
+	if done == nil {
+		return errors.New("a GATT connection needs a function for the result")
+	}
+	if a.b == nil {
+		return &Error{syscall.ENOTCONN, "the adapter has been left"}
+	}
+	c := &GattClient{Address: t.Address, OnNotify: t.OnNotify, OnDisconnect: t.OnDisconnect, a: a, done: done, mtu: 23}
+	c.h = cgo.NewHandle(c)
+	address := C.CString(t.Address)
+	defer C.free(unsafe.Pointer(address))
+	a.clients[c] = struct{}{} // alive until it has ended, whatever the program keeps
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if C.go_gatt_connect(a.b, address, cbool(t.Random), cbool(t.Encrypted), cbool(t.Pair), C.uintptr_t(c.h)) < 0 {
+		err := failure()
+		c.over()
+		return err
+	}
+	return nil
+}
+
+// GattConnectWait is GattConnect, and Run until the device's table has been read or the attempt has failed.
+func (a *Adapter) GattConnectWait(t GattTarget, timeout time.Duration) (*GattClient, error) {
+	var client *GattClient
+	var failed error
+	over := false
+	if err := a.GattConnect(t, func(c *GattClient, err error) { client, failed, over = c, err, true }); err != nil {
+		return nil, err
+	}
+	if err := a.Run(timeout, func() bool { return over }); err != nil {
+		return nil, err
+	}
+	if !over {
+		return nil, &Error{syscall.ETIMEDOUT, fmt.Sprintf("no answer from %s", t.Address)}
+	}
+	return client, failed
+}
+
+// The library's client is not there any more, or is not to be used any more: nothing of it is kept.
+func (c *GattClient) over() {
+	if c.h == 0 {
+		return
+	}
+	c.g = nil
+	if c.a != nil && c.a.clients != nil {
+		delete(c.a.clients, c)
+	}
+	c.h.Delete()
+	c.h = 0
+}
+
+func (c *GattClient) notThere() error {
+	return &Error{syscall.ENOTCONN, fmt.Sprintf("the GATT connection to %s is not there", c.Address)}
+}
+
+// How a request went, from the library's status: 0, the device's error code, or -1.
+func (c *GattClient) status(s int) error {
+	if s == 0 {
+		return nil
+	}
+	if s < 0 {
+		return &Error{syscall.ENOTCONN, fmt.Sprintf("the GATT connection to %s has gone", c.Address)}
+	}
+	return ATTError(s)
+}
+
+// Connected tells whether the connection is there.
+func (c *GattClient) Connected() bool { return c.g != nil }
+
+// Characteristics is what the device has: every characteristic, with the service it is in.
+func (c *GattClient) Characteristics() []RemoteCharacteristic { return c.chrcs }
+
+// Descriptors is the descriptors that the device's characteristics have.
+func (c *GattClient) Descriptors() []Descriptor { return c.descs }
+
+// MTU is the size of a packet on this connection. A write without an answer holds at most MTU-3 bytes.
+func (c *GattClient) MTU() uint { return c.mtu }
+
+// One request to the library. On a failure the function is not called, and nothing is kept.
+func (c *GattClient) request(r *gattRequest, ask func(h C.uintptr_t) C.int) error {
+	if c.g == nil {
+		return c.notThere()
+	}
+	r.c = c
+	h := cgo.NewHandle(r)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if ask(C.uintptr_t(h)) < 0 {
+		err := failure()
+		h.Delete()
+		return err
+	}
+	return nil
+}
+
+// Read asks for a characteristic's or a descriptor's value, up to 512 bytes. Done is called from Dispatch.
+func (c *GattClient) Read(handle uint, done func(data []byte, err error)) error {
+	return c.request(&gattRequest{read: done}, func(h C.uintptr_t) C.int {
+		return C.go_gattc_read(c.g, C.uint(handle), h)
+	})
+}
+
+// Write sends a value, of at most 512 bytes. With withAnswer the device confirms it, and done
+// hears that. Without, it is sent and not confirmed, it has to fit in a packet, and done hears
+// that it was sent.
+func (c *GattClient) Write(handle uint, data []byte, withAnswer bool, done func(err error)) error {
+	d := C.CBytes(data) // the library takes a copy
+	defer C.free(d)
+	return c.request(&gattRequest{done: done}, func(h C.uintptr_t) C.int {
+		return C.go_gattc_write(c.g, C.uint(handle), d, C.uint(len(data)), cbool(withAnswer), h)
+	})
+}
+
+// Subscribe asks for a characteristic's notifications (indications, where it has only those), or
+// stops them. They go to OnNotify.
+func (c *GattClient) Subscribe(handle uint, on bool, done func(err error)) error {
+	return c.request(&gattRequest{done: done}, func(h C.uintptr_t) C.int {
+		return C.go_gattc_subscribe(c.g, C.uint(handle), cbool(on), h)
+	})
+}
+
+// Close ends the connection from this side. Requests that have no answer yet are answered from
+// the next Dispatch with an *Error. OnDisconnect is not called.
+func (c *GattClient) Close() {
+	if c.g == nil {
+		return
+	}
+	C.bts_gattc_close(c.g) // the library frees its client in the next Dispatch, and calls nothing of this client but the open requests
+	c.over()
+}
+
+// The library's client is ready: what it found is copied, as its tables go with it.
+func (c *GattClient) ready(g *C.struct_bts_gattc) {
+	var ct *C.struct_bts_gattc_chrc
+	var dt *C.struct_bts_gattc_desc
+	c.g = g
+	c.mtu = uint(C.bts_gattc_mtu(g))
+	c.chrcs, c.descs = nil, nil
+	if n := int(C.go_gattc_table(g, &ct)); n > 0 {
+		for _, e := range unsafe.Slice(ct, n) {
+			c.chrcs = append(c.chrcs, RemoteCharacteristic{uint(e.handle), Properties(e.properties), cuuid(&e.uuid, e.uuid_len),
+				cuuid(&e.service, e.service_len), uint(e.service_handle)})
+		}
+	}
+	if n := int(C.go_gattc_descriptors(g, &dt)); n > 0 {
+		for _, e := range unsafe.Slice(dt, n) {
+			c.descs = append(c.descs, Descriptor{uint(e.handle), uint(e.characteristic), cuuid(&e.uuid, e.uuid_len)})
+		}
+	}
+}
+
+func cuuid(u *[16]C.uchar, n C.uint) UUID {
+	if n > 16 {
+		n = 16
+	}
+	return UUID(C.GoBytes(unsafe.Pointer(u), C.int(n)))
+}
+
+// The result of GattConnect: with no client the library has freed its own, or never had one.
+func (c *GattClient) connected(g *C.struct_bts_gattc, err error) {
+	done := c.done
+	c.done = nil
+	if g == nil {
+		c.over()
+		done(nil, err)
+		return
+	}
+	c.ready(g)
+	done(c, nil)
+}
+
+// The library frees its client when this returns.
+func (c *GattClient) disconnected() {
+	c.over()
+	if c.OnDisconnect != nil {
+		c.OnDisconnect()
+	}
+}
+
+// The answer to one request: it is the last that is heard of it.
+func gattAnswered(h cgo.Handle, status int, data []byte) {
+	r := h.Value().(*gattRequest)
+	h.Delete()
+	err := r.c.status(status)
+	if err != nil {
+		data = nil
+	}
+	if r.read != nil {
+		r.read(data, err)
+	} else if r.done != nil {
+		r.done(err)
+	}
+}
+
 func channel(fd C.int, peer string) *os.File {
 	syscall.SetNonblock(int(fd), true) // so that the file's deadlines work
 	return os.NewFile(uintptr(fd), "bluetooth:"+peer)
@@ -622,4 +926,37 @@ func goDone(h C.uintptr_t, fd C.int, code C.int, why *C.char) {
 		return
 	}
 	p.done(channel(fd, ""), nil)
+}
+
+//export goGattConnected
+func goGattConnected(h C.uintptr_t, g *C.struct_bts_gattc, code C.int, why *C.char) {
+	c := cgo.Handle(h).Value().(*GattClient)
+	if g == nil {
+		c.connected(nil, &Error{syscall.Errno(code), C.GoString(why)})
+		return
+	}
+	c.connected(g, nil)
+}
+
+//export goGattDisconnected
+func goGattDisconnected(h C.uintptr_t) {
+	cgo.Handle(h).Value().(*GattClient).disconnected()
+}
+
+//export goGattNotified
+func goGattNotified(h C.uintptr_t, handle C.uint, data *C.uchar, n C.uint) {
+	c := cgo.Handle(h).Value().(*GattClient)
+	if c.OnNotify != nil {
+		c.OnNotify(uint(handle), C.GoBytes(unsafe.Pointer(data), C.int(n)))
+	}
+}
+
+//export goGattRead
+func goGattRead(h C.uintptr_t, status C.int, data *C.uchar, n C.uint) {
+	gattAnswered(cgo.Handle(h), int(status), C.GoBytes(unsafe.Pointer(data), C.int(n)))
+}
+
+//export goGattDone
+func goGattDone(h C.uintptr_t, status C.int) {
+	gattAnswered(cgo.Handle(h), int(status), nil)
 }

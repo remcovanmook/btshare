@@ -90,6 +90,10 @@ check-rust: obj/abi
 check-node:
 	$(MAKE) -C bindings/node check
 
+# MicroPython: its Unix port, fetched and built with the module in it.
+check-micropython: libbtshare.a
+	$(MAKE) -C bindings/micropython check
+
 # Programs written for other Bluetooth stacks, built on the library: each layer's check builds one
 # of that stack's own examples, unchanged. They fetch the stack's headers.
 check-nimble: libbtshare.a
@@ -112,5 +116,5 @@ install: all
 clean:
 	rm -rf obj libbtshare.a libbtshare.so libbtshare.so.0 btshare.pc btshare btshare-helper
 
-.PHONY: all check check-small check-python check-lua check-go check-rust check-node check-nimble check-bluedroid \
+.PHONY: all check check-small check-python check-lua check-go check-rust check-node check-micropython check-nimble check-bluedroid \
 	install clean

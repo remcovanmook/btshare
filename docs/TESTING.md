@@ -273,3 +273,17 @@ In that last test two programs were started at the same moment on an adapter tha
 - a value of 400 bytes was written in parts to a btshare server, which gave its program the whole value in one write, and it was read back the same
 
 The server's part of that, a write that comes in parts, is new with it.
+
+## The GATT client in every language
+
+A GATT server ran on the spare adapter (the tool's service, with a value to read and a counter that notifies). On the other machine each module's example connected to it as a GATT client, in turn: Lua, Go, Rust, Node.js and MicroPython, and the C tool before them. Each one:
+
+- read the device's table and printed its characteristics and its two descriptors
+- read the three readable values, with the right content
+- subscribed to the counter and printed its notifications
+
+Python, through the bleak backend with bleak 3.1: the descriptors were listed with their characteristics, the one a device subscribes with was read as 0000, and as 0100 after `start_notify`.
+
+Not tested on an adapter in these modules: a write, a pairing, a device that ends the connection, and leaving with requests still waiting. The modules' own tests, which need no adapter, cover a client that is closed or gone.
+
+The Lua module let an item that was removed after its adapter was left reach memory the library had freed. An adapter now lets go of its items when it is left.

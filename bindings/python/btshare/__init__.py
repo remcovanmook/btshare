@@ -134,6 +134,10 @@ class _GattcChrc(Structure):
                 ("service", c_ubyte * 16), ("service_len", c_uint), ("service_handle", c_uint)]
 
 
+class _GattcDesc(Structure):
+    _fields_ = [("handle", c_uint), ("characteristic", c_uint), ("uuid", c_ubyte * 16), ("uuid_len", c_uint)]
+
+
 _gconnected_cb = CFUNCTYPE(None, c_void_p, c_void_p, c_void_p, use_errno=True)
 _gdisconnected_cb = CFUNCTYPE(None, c_void_p, c_void_p)
 _gnotified_cb = CFUNCTYPE(None, c_void_p, c_uint, POINTER(c_ubyte), c_uint, c_void_p)
@@ -147,7 +151,7 @@ class _GattTarget(Structure):
                 ("user", c_void_p)]
 
 
-_STRUCTURES = {"bts_gattc_chrc": _GattcChrc, "bts_gatt_target": _GattTarget, "bts_events": _Events, "bts_config": _Config, "bts_advert": _Advert, "bts_found": _Found,
+_STRUCTURES = {"bts_gattc_chrc": _GattcChrc, "bts_gattc_desc": _GattcDesc, "bts_gatt_target": _GattTarget, "bts_events": _Events, "bts_config": _Config, "bts_advert": _Advert, "bts_found": _Found,
                "bts_scan": _Scan, "bts_peer": _Peer, "bts_listen": _Listen, "bts_pairing": _Pairing,
                "bts_chrc": _Chrc, "bts_gatt": _Gatt, "bts_spec": _Spec, "bts_target": _Target}
 
@@ -188,6 +192,8 @@ def _library():
     lib.bts_gatt_connect.argtypes = [c_void_p, POINTER(_GattTarget)]
     lib.bts_gattc_table.restype = c_uint
     lib.bts_gattc_table.argtypes = [c_void_p, POINTER(POINTER(_GattcChrc))]
+    lib.bts_gattc_descriptors.restype = c_uint
+    lib.bts_gattc_descriptors.argtypes = [c_void_p, POINTER(POINTER(_GattcDesc))]
     lib.bts_gattc_mtu.restype = c_uint
     lib.bts_gattc_mtu.argtypes = [c_void_p]
     lib.bts_gattc_read.argtypes = [c_void_p, c_uint, _gread_cb, c_void_p]
@@ -335,17 +341,31 @@ class RemoteCharacteristic:
         return "RemoteCharacteristic(%#06x, %s, %s)" % (self.handle, self.uuid, self.properties)
 
 
+class RemoteDescriptor:
+    """A descriptor of another device's characteristic: read and written by its handle."""
+
+    def __init__(self, d):
+        self.handle = d.handle
+        self.characteristic_handle = d.characteristic
+        self.uuid = _uuid_str(d.uuid, d.uuid_len)
+
+    def __repr__(self):
+        return "RemoteDescriptor(%#06x, %s, of %#06x)" % (self.handle, self.uuid, self.characteristic_handle)
+
+
 class GattClient:
     """A connection to another device's GATT server. Adapter.gatt_connect() makes one.
 
-    characteristics is what the device has. read, write and subscribe take a characteristic's
-    handle, and a function that hears how it went: status 0, the device's error code, or -1 when
+    characteristics and descriptors are what the device has. read and write take the handle of a
+    characteristic or of a descriptor, subscribe a characteristic's, and each a function that
+    hears how it went: status 0, the device's error code, or -1 when
     the connection has gone. on_notify(handle, data) and on_disconnect() may be set at any time.
     """
 
     def __init__(self, adapter):
         self._adapter, self._handle, self._calls, self._n = adapter, None, {}, 0
         self.characteristics = []
+        self.descriptors = []
         self.on_notify = self.on_disconnect = None
         self.address = None
 
@@ -354,6 +374,8 @@ class GattClient:
         self._handle = handle
         table = POINTER(_GattcChrc)()
         self.characteristics = [RemoteCharacteristic(table[i]) for i in range(lib.bts_gattc_table(handle, ctypes.byref(table)))]
+        descs = POINTER(_GattcDesc)()
+        self.descriptors = [RemoteDescriptor(descs[i]) for i in range(lib.bts_gattc_descriptors(handle, ctypes.byref(descs)))]
 
     @property
     def is_connected(self):
