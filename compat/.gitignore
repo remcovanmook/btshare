@@ -4,5 +4,4 @@ obj/
 nimble/bleprph
 bluedroid/gatt_server
 bluedroid/gatt_table
-btstack/gatt_counter
 bluedroid/gatt_security

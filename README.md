@@ -104,8 +104,8 @@ None of them is published to a package registry yet: they are used from a checko
 
 ## Programs written for other stacks
 
-A program written for NimBLE, for ESP-IDF's Bluedroid API or for BTstack can be built for Linux on
-a shared adapter without changes to its source. `compat/` has a layer for each: see
+A program written for NimBLE or for ESP-IDF's Bluedroid API can be built for Linux on a shared
+adapter without changes to its source. `compat/` has a layer for each: see
 [compat/README.md](compat/README.md). Each has the LE peripheral (advertising, a GATT server,
 pairing) and scanning, and is checked by building that stack's own examples as they are.
 

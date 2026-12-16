@@ -76,7 +76,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: make check-nimble
       - run: make check-bluedroid
-      - run: make check-btstack
 
   # static musl builds for other machines, with zig: a 64-bit one, 32-bit ones, and a big-endian one
   cross:
