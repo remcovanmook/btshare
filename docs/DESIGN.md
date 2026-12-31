@@ -190,7 +190,7 @@ A program that only connects out does not need a socket. It follows the rules an
 
 ## The library's interface
 
-A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with the two for the event loop and the smaller ones: what keys a device has, forgetting a device, recording the use of a device by a socket of the program's own, and the LE connection interval.
+A program does not deal with the rules, the claims or the roles. It links the library and uses seven calls: join and leave, add and remove, connect and disconnect, and notify. `include/btshare.h` documents them, with the two for the event loop and the smaller ones: what keys a device has, forgetting a device, giving it keys that were not made in a pairing, recording the use of a device by a socket of the program's own, and the LE connection interval.
 
 ```c
 struct bts;        /* an adapter that this program has joined */
@@ -213,10 +213,11 @@ int  bts_notify(struct bts_item *item, unsigned chrc, const void *data, unsigned
 
 int  bts_notify_to(struct bts_item *item, unsigned chrc, const struct bts_peer *peer, const void *data, unsigned length);
 
-/* a device's keys: what it has, and forgetting it */
+/* a device's keys: what it has, forgetting it, and giving it keys without a pairing */
 int  bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *keys);
 int  bts_forget(struct bts *b, const char *address);
 int  bts_forget_links(struct bts *b, const char *address);   /* and end its links */
+int  bts_set_keys(struct bts *b, const struct bts_peer *peer, const unsigned char *le, const unsigned char *classic, int store);
 
 /* a socket of the program's own to a device: recorded, so that an unused link can be ended */
 struct bts_use *bts_use(struct bts *b, const struct bts_peer *peer, int classic);
@@ -302,6 +303,12 @@ A pairing window can be discoverable, so that classic devices find the adapter w
 A key file has the keys of both kinds of link. Storing a pairing replaces the keys of the kind it was over and keeps the other's.
 
 `bts_forget` removes a device's keys from the kernel and from the files: its file in the key directory, and the key groups in its file under `/var/lib/bluetooth`, from where they would be loaded again. The rest of that file is bluetoothd's and stays. `bts_forget_links` also ends the device's links.
+
+`bts_set_keys` gives a device keys that both sides got in another way than by pairing. The kernel gets them as authenticated keys of Secure Connections, and they take the place of all keys that the device had. They are stored, or hold for as long as the program runs.
+
+A key that isn't stored still has to be where every program finds it, because each load of the keys replaces the kernel's whole list. It is a claim in `/run/btshare/.<adapter>.keys/`, which only root can read, and every load takes these before the key files. The key of a program that was killed is left out at the next load. It is in the kernel until then.
+
+The call needs a program that runs as root. The helper doesn't do it, because a member of the group could then give a device a key of their own choice.
 
 ### The event loop
 

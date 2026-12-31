@@ -11,6 +11,12 @@
  * [LinkKey], [LongTermKey], [PeripheralLongTermKey] (older: [SlaveLongTermKey]) and
  * [IdentityResolvingKey]. Two directories are read: btshare's own, and bluetoothd's
  * (/var/lib/bluetooth), which is never written. A device in both has its keys from the first.
+ *
+ * A key can also be given to a device for as long as a program runs (bts_set_keys). It is in no
+ * file of those two, but every program has to load it, or its own load would take it out of the
+ * kernel. So it is in a third directory, which goes before them: "keys", beside the adapter's
+ * lock, root's alone. Each device there is a claim (claim.c) that holds the same text as an info
+ * file, so the key of a program that has gone is not loaded again.
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -147,17 +153,16 @@ static int write_info(const char *path, const char *text, size_t len)
 	return 0;
 }
 
-/* One device's keys, as bluetoothd's load_devices() takes them from its file. */
-static void load_device(struct keys *k, const char *dir, const char *peer)
+/* The keys in PATH, which is DEVICE's info file, as bluetoothd's load_devices() takes them from it. */
+static void load_file(struct keys *k, const char *path, const char *peer)
 {
 	static const char *const groups[] = { "LongTermKey", "PeripheralLongTermKey", "SlaveLongTermKey" };
-	char text[INFO_MAX], path[PATH_LEN];
+	char text[INFO_MAX];
 	uint8_t addr[7], val[16];
 	const char *v;
 	int i, before = k->n_lk + k->n_ltk + k->n_irk;
 
-	if (bts_addr_parse(peer, addr) < 0 || known(k, addr) || k->n_dev >= MAX_DEVICES ||
-	    snprintf(path, sizeof(path), "%s/%s/info", dir, peer) >= (int)sizeof(path))
+	if (bts_addr_parse(peer, addr) < 0 || known(k, addr) || k->n_dev >= MAX_DEVICES)
 		return;
 	if (read_info(path, text) <= 0)
 		return;
@@ -200,22 +205,37 @@ static void load_device(struct keys *k, const char *dir, const char *peer)
 		k->n_dev++;
 }
 
+/* Something of the adapter whose directory is RUN, beside that directory: ".<adapter>.<what>". */
+static void beside(char path[PATH_LEN], const char *run, const char *what)
+{
+	const char *base = strrchr(run, '/');
+
+	if (base)
+		snprintf(path, PATH_LEN, "%.*s/.%s.%s", (int)(base - run), run, base + 1, what);
+	else
+		snprintf(path, PATH_LEN, ".%s.%s", run, what);
+}
+
 /*
- * What keys DEVICE has in the files, for classic Bluetooth and for LE: BTS_KEY_* bits, the
- * key's size in the next byte; LE's the same, 16 bits up. A device in both directories has its
- * keys from the first, as when they are loaded.
+ * What keys DEVICE has, for classic Bluetooth and for LE: BTS_KEY_* bits, the key's size in the
+ * next byte; LE's the same, 16 bits up. A device in more than one directory has its keys from the
+ * first, as when they are loaded: what running programs gave it, then the two of files.
  */
-unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *device)
+unsigned bts_keys_of(const char *run, const char *key_dir, const char *adapter, const char *device)
 {
 	static const char *const groups[] = { "PeripheralLongTermKey", "SlaveLongTermKey", "LongTermKey" };
 	const char *stores[2] = { key_dir, strcmp(key_dir, BLUEZ_KEYS) ? BLUEZ_KEYS : NULL };
-	char text[INFO_MAX], path[PATH_LEN];
+	char text[INFO_MAX], path[PATH_LEN], dir[PATH_LEN];
 	uint8_t val[16];
 	unsigned out = 0, t;
 	int s, i;
 
-	for (s = 0; s < 2 && !out; s++) {
-		if (!stores[s] || snprintf(path, sizeof(path), "%s/%s/%s/info", stores[s], adapter, device) >= (int)sizeof(path))
+	for (s = -1; s < 2 && !out; s++) {
+		if (s < 0) {
+			beside(dir, run, "keys");
+			if (snprintf(path, sizeof(path), "%s/%s", dir, device) >= (int)sizeof(path) || !bts_claim_alive(path))
+				continue;
+		} else if (!stores[s] || snprintf(path, sizeof(path), "%s/%s/%s/info", stores[s], adapter, device) >= (int)sizeof(path))
 			continue;
 		if (read_info(path, text) <= 0)
 			continue;
@@ -237,7 +257,7 @@ unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *devic
 /* Every device in <STORE>/<adapter>. */
 static void load_store(struct keys *k, const char *store, const char *adapter)
 {
-	char dir[PATH_LEN];
+	char dir[PATH_LEN], path[PATH_LEN];
 	struct dirent *e;
 	DIR *d;
 
@@ -247,13 +267,37 @@ static void load_store(struct keys *k, const char *store, const char *adapter)
 	if (!d)
 		return;
 	while ((e = readdir(d)))
-		if (strlen(e->d_name) == 17)
-			load_device(k, dir, e->d_name);
+		if (strlen(e->d_name) == 17 && snprintf(path, sizeof(path), "%s/%s/info", dir, e->d_name) < (int)sizeof(path))
+			load_file(k, path, e->d_name);
 	closedir(d);
 }
 
-/* For the tests: the keys of the adapter in the two directories, counted. */
-int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4])
+/* Every device that a running program has given a key. Of one that has gone the claim is removed: the caller has the lock. */
+static void load_given(struct keys *k, const char *run)
+{
+	char dir[PATH_LEN], path[PATH_LEN];
+	struct dirent *e;
+	int dead;
+	DIR *d;
+
+	beside(dir, run, "keys");
+	d = opendir(dir);
+	if (!d)
+		return;
+	while ((e = readdir(d))) {
+		if (strlen(e->d_name) != 17 || snprintf(path, sizeof(path), "%s/%s", dir, e->d_name) >= (int)sizeof(path))
+			continue;
+		dead = bts_claim_dead(path);
+		if (dead >= 0)
+			bts_claim_bury(path, dead);
+		else if (errno == EBUSY)
+			load_file(k, path, e->d_name);
+	}
+	closedir(d);
+}
+
+/* For the tests: the keys of the adapter in the directories, counted. RUN: or NULL. */
+int bts_keys_count(const char *run, const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4])
 {
 	struct keys k = { 0 };
 
@@ -264,6 +308,8 @@ int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapt
 		free(k.lk); free(k.ltk); free(k.irk);
 		return -1;
 	}
+	if (run)
+		load_given(&k, run);
 	load_store(&k, key_dir, adapter);
 	if (bluez_dir && strcmp(key_dir, bluez_dir))
 		load_store(&k, bluez_dir, adapter);
@@ -290,25 +336,36 @@ static int send_list(struct bts *b, unsigned op, size_t head, int n, const void 
 }
 
 static int lock_keys(const char *run);
-static void lock_name(char lock[PATH_LEN], const char *run);
+
+static int load_locked(struct bts *b);
 
 /* Load every key into the kernel, under the lock. 0, or -1 with bts_why(). */
 int bts_keys_load(struct bts *b)
 {
-	struct keys k = { 0 };
 	char lock[PATH_LEN];
-	int fd, st = -1;
+	int fd, r;
 
-	lock_name(lock, b->run);
+	beside(lock, b->run, "keys.lock");
 	fd = lock_keys(b->run);
 	if (fd < 0) {
 		bts_fail(errno == EACCES ? EPERM : errno, "%s: %s", lock, strerror(errno));
 		return -1;
 	}
+	r = load_locked(b);
+	close(fd);	/* and with it the lock */
+	return r;
+}
+
+static int load_locked(struct bts *b)
+{
+	struct keys k = { 0 };
+	int st = -1;
+
 	k.lk = calloc(MAX_DEVICES, sizeof(*k.lk));
 	k.ltk = calloc(2 * MAX_DEVICES, sizeof(*k.ltk));
 	k.irk = calloc(MAX_DEVICES, sizeof(*k.irk));
 	if (k.lk && k.ltk && k.irk) {
+		load_given(&k, b->run);
 		load_store(&k, b->key_dir, b->addr_s);
 		if (strcmp(b->key_dir, BLUEZ_KEYS))
 			load_store(&k, BLUEZ_KEYS, b->addr_s);
@@ -320,7 +377,8 @@ int bts_keys_load(struct bts *b)
 		/*
 		 * A command is 1028 bytes at most, unless the kernel lets the socket's limit be raised.
 		 * A list that does not fit would be refused whole, and a list replaces what the kernel
-		 * had: so what fits is loaded, the key directory's own devices first.
+		 * had: so what fits is loaded, what running programs gave first, then the key
+		 * directory's own devices.
 		 */
 		size_t need = 16 + (size_t)k.n_ltk * sizeof(*k.ltk);
 		uint16_t mtu;
@@ -353,7 +411,6 @@ int bts_keys_load(struct bts *b)
 		b->n_keys = k.n_dev;
 	}
 	free(k.lk); free(k.ltk); free(k.irk);
-	close(fd);	/* and with it the lock */
 	if (st)
 		bts_fail(st == ST_PERMISSION_DENIED ? EPERM : EIO, st == ST_PERMISSION_DENIED ?
 			 "loading keys needs root (CAP_NET_ADMIN)" : "the kernel did not take the keys");
@@ -367,22 +424,12 @@ int bts_keys_load(struct bts *b)
  * group writes in an adapter's directory, and a member could put a file of its own in the lock's
  * place and keep it locked. The directory above is root's, and only root takes this lock.
  */
-static void lock_name(char lock[PATH_LEN], const char *run)
-{
-	const char *base = strrchr(run, '/');
-
-	if (base)
-		snprintf(lock, PATH_LEN, "%.*s/.%s.keys.lock", (int)(base - run), run, base + 1);
-	else
-		snprintf(lock, PATH_LEN, ".%s.keys.lock", run);
-}
-
 static int lock_keys(const char *run)
 {
 	char lock[PATH_LEN];
 	int fd;
 
-	lock_name(lock, run);
+	beside(lock, run, "keys.lock");
 	fd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd >= 0 && flock(fd, LOCK_EX) < 0) {
 		close(fd);
@@ -424,23 +471,12 @@ static char *carry(char *p, const char *end, const char *text, const char *group
 	return p;
 }
 
-/*
- * The keys of a pairing, as a new info file for the device. What the device had for the other
- * kind of link is kept; the rest of what was there is replaced. The
- * device's directory is named by its identity address: the one its long-term key is for.
- */
-int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k)
+/* The keys of K as the text of an info file, its device's address type first, into P. The end of it. */
+#define TEXT_MAX	2048	/* and room for what is carried over */
+static char *keys_text(char *p, const struct bts_newkeys *k)
 {
-	char text[2048], path[PATH_LEN], peer[18], *p = text;
-	const uint8_t *id = k->n_ltk ? k->ltk[0].addr : k->has_lk ? k->lk.addr : k->peer;
-	int type = k->n_ltk ? k->ltk[0].addr[6] : k->peer[6];
-	int lock, i, r = -1;
+	int type = k->n_ltk ? k->ltk[0].addr[6] : k->peer[6], i, g;
 
-	if (k->n_ltk > 2 || (!k->n_ltk && !k->has_lk)) {
-		bts_fail(EINVAL, "no keys to store");
-		return -1;
-	}
-	bts_addr_str(peer, id);
 	p += sprintf(p, "[General]\nAddressType=%s\n", type == BDADDR_LE_RANDOM ? "static" : "public");
 	if (k->has_lk) {
 		p = put_key(p + sprintf(p, "\n[LinkKey]\nKey="), k->lk.val);
@@ -449,7 +485,6 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 	for (i = 0; i < k->n_ltk; i++) {
 		const struct ltk *l = &k->ltk[i];
 		const char *groups[2] = { l->central ? "LongTermKey" : "PeripheralLongTermKey", l->central ? NULL : "SlaveLongTermKey" };
-		int g;
 
 		for (g = 0; g < 2 && groups[g]; g++) {
 			p = put_key(p + sprintf(p, "\n[%s]\nKey=", groups[g]), l->val);
@@ -461,6 +496,45 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 		p = put_key(p + sprintf(p, "\n[IdentityResolvingKey]\nKey="), k->irk.val);
 		*p++ = '\n';
 	}
+	return p;
+}
+
+/* Put TEXT in place as PEER's info file in the key directory. 0, or -1 with bts_why(). */
+static int place(const char *key_dir, const char *adapter, const char *peer, const char *text, size_t len)
+{
+	char path[PATH_LEN];
+	int r;
+
+	mkdir(key_dir, 0700);
+	snprintf(path, sizeof(path), "%s/%s", key_dir, adapter);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, peer);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/%s/%s/info", key_dir, adapter, peer);
+	/* in one step: a machine that loses power here keeps the keys the device had */
+	r = write_info(path, text, len);
+	if (r < 0)
+		bts_fail(errno, "%s: %s", path, strerror(errno));
+	return r;
+}
+
+/*
+ * The keys of a pairing, as a new info file for the device. What the device had for the other
+ * kind of link is kept; the rest of what was there is replaced. The
+ * device's directory is named by its identity address: the one its long-term key is for.
+ */
+int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k)
+{
+	char text[TEXT_MAX], path[PATH_LEN], peer[18], *p;
+	const uint8_t *id = k->n_ltk ? k->ltk[0].addr : k->has_lk ? k->lk.addr : k->peer;
+	int lock, i, r;
+
+	if (k->n_ltk > 2 || (!k->n_ltk && !k->has_lk)) {
+		bts_fail(EINVAL, "no keys to store");
+		return -1;
+	}
+	bts_addr_str(peer, id);
+	p = keys_text(text, k);
 	lock = lock_keys(run);
 	if (lock < 0) {
 		bts_fail(errno, "the key lock: %s", strerror(errno));
@@ -490,16 +564,174 @@ int bts_keys_store(const char *run, const char *key_dir, const char *adapter, co
 		for (i = 0; !k->n_ltk && i < 4; i++)
 			p = carry(p, text + sizeof(text), old, le[i]);
 	}
-	mkdir(key_dir, 0700);
-	snprintf(path, sizeof(path), "%s/%s", key_dir, adapter);
-	mkdir(path, 0700);
-	snprintf(path, sizeof(path), "%s/%s/%s", key_dir, adapter, peer);
-	mkdir(path, 0700);
-	snprintf(path, sizeof(path), "%s/%s/%s/info", key_dir, adapter, peer);
-	/* in one step: a machine that loses power here keeps the keys the device had */
-	r = write_info(path, text, (size_t)(p - text));
-	if (r < 0)
-		bts_fail(errno, "%s: %s", path, strerror(errno));
+	r = place(key_dir, adapter, peer, text, (size_t)(p - text));
+	close(lock);
+	return r;
+}
+
+/* ---- keys that a program gives a device ---- */
+
+struct bts_given {
+	struct bts_given *next;
+	int claim;
+	char device[18];
+};
+
+/* The directory of the keys that are in no file, which only root may look in. 0, or -1 with bts_why(). */
+static int given_dir(char dir[PATH_LEN], const char *run)
+{
+	struct stat st;
+	int fd, ok, e;
+
+	beside(dir, run, "keys");
+	mkdir(dir, 0700);
+	fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	ok = fd >= 0 && fstat(fd, &st) == 0 && fchmod(fd, 0700) == 0;
+	e = errno;
+	if (fd >= 0)
+		close(fd);
+	if (ok && st.st_uid != geteuid()) {
+		ok = 0;
+		e = EPERM;
+	}
+	if (!ok)
+		bts_fail(e, "%s: %s", dir, strerror(e));
+	return ok ? 0 : -1;
+}
+
+/* Take back what this program gave DEVICE, the caller having the lock: 1, or 0 when it gave nothing. */
+static int take_back(struct bts *b, const char *device)
+{
+	struct bts_given **at, *g;
+	char dir[PATH_LEN], path[PATH_LEN];
+	struct stat ours, there;
+
+	for (at = &b->given; *at && strcmp((*at)->device, device); at = &(*at)->next)
+		;
+	g = *at;
+	if (!g)
+		return 0;
+	*at = g->next;
+	beside(dir, b->run, "keys");
+	/* bts_forget() in another program may have removed it, and a third made its own since */
+	if (snprintf(path, sizeof(path), "%s/%s", dir, device) < (int)sizeof(path) && fstat(g->claim, &ours) == 0 &&
+	    lstat(path, &there) == 0 && ours.st_ino == there.st_ino && ours.st_dev == there.st_dev)
+		unlink(path);
+	close(g->claim);
+	free(g);
+	return 1;
+}
+
+/*
+ * The program leaves, or DEVICE is forgotten: what was given goes. NULL: to every device, and the
+ * kernel's list is loaded again, without them.
+ */
+void bts_given_drop(struct bts *b, const char *device)
+{
+	int lock;
+
+	if (!b->given)
+		return;
+	lock = lock_keys(b->run);
+	if (device)
+		take_back(b, device);
+	else {
+		while (b->given)
+			take_back(b, b->given->device);
+		if (lock >= 0 && b->index >= 0)
+			load_locked(b);
+	}
+	if (lock >= 0)
+		close(lock);
+}
+
+/* Until this program ends: a claim with the text of an info file. The caller has the lock. */
+static int give(struct bts *b, const char *device, const char *text, size_t len)
+{
+	struct bts_given *g = calloc(1, sizeof(*g));
+	char dir[PATH_LEN];
+
+	if (!g || given_dir(dir, b->run) < 0) {
+		free(g);
+		return -1;
+	}
+	take_back(b, device);
+	g->claim = bts_claim_data(dir, device, text, len);
+	if (g->claim < 0) {
+		if (errno == EEXIST)
+			bts_fail(EBUSY, "another program has given %s a key", device);
+		else
+			bts_fail(errno, "%s/%s: %s", dir, device, strerror(errno));
+		free(g);
+		return -1;
+	}
+	snprintf(g->device, sizeof(g->device), "%s", device);
+	g->next = b->given;
+	b->given = g;
+	return 0;
+}
+
+int bts_set_keys(struct bts *b, const struct bts_peer *peer, const unsigned char *le, const unsigned char *classic, int store)
+{
+	struct bts_newkeys k = { .n_ltk = le != NULL, .has_lk = classic != NULL };
+	char text[TEXT_MAX], device[18];
+	uint8_t addr[7];
+	size_t len;
+	int lock, r = 0;
+
+	if (!peer || !peer->address || bts_addr_parse(peer->address, addr) < 0) {
+		bts_fail(EINVAL, "a device's address: AA:BB:CC:DD:EE:FF");
+		return -1;
+	}
+	if (b->helped) {	/* the helper does not do this: who may use Bluetooth may not say which device is which */
+		bts_fail(EPERM, "giving a device a key needs root");
+		return -1;
+	}
+	if (peer->random && (addr[5] & 0xc0) != 0xc0) {
+		bts_fail(EINVAL, "%s changes: a key is for a device's own address, public or static random", peer->address);
+		return -1;
+	}
+	if (classic && peer->random) {
+		bts_fail(EINVAL, "%s is a random address, and classic Bluetooth has only public ones", peer->address);
+		return -1;
+	}
+	if (store && !le && !classic) {
+		bts_fail(EINVAL, "no keys to store: bts_forget() removes a device's");
+		return -1;
+	}
+	addr[6] = peer->random ? BDADDR_LE_RANDOM : BDADDR_LE_PUBLIC;
+	bts_addr_str(device, addr);
+	memcpy(k.peer, addr, 7);
+	if (le) {	/* as the kernel has one of Secure Connections, authenticated: for both roles */
+		memcpy(k.ltk[0].addr, addr, 7);
+		memcpy(k.ltk[0].val, le, 16);
+		k.ltk[0].type = 3;
+		k.ltk[0].enc_size = 16;
+	}
+	if (classic) {
+		memcpy(k.lk.addr, addr, 6);
+		memcpy(k.lk.val, classic, 16);
+		k.lk.type = 8;	/* the same, for classic */
+	}
+	len = (size_t)(keys_text(text, &k) - text);
+	lock = lock_keys(b->run);
+	if (lock < 0)
+		bts_fail(errno == EACCES ? EPERM : errno, "the key lock: %s", strerror(errno));
+	else if (!le && !classic) {
+		if (take_back(b, device))
+			r = b->index >= 0 ? load_locked(b) : 0;
+	} else {
+		r = store ? place(b->key_dir, b->addr_s, device, text, len) : give(b, device, text, len);
+		if (r == 0 && store)
+			take_back(b, device);
+		/* without an adapter now: loaded when it is back */
+		if (r == 0 && b->index >= 0)
+			r = load_locked(b);
+	}
+	explicit_bzero(&k, sizeof(k));
+	explicit_bzero(text, sizeof(text));
+	if (lock < 0)
+		return -1;
 	close(lock);
 	return r;
 }
@@ -604,13 +836,16 @@ static int strip_keys(const char *adapter, const char *device)
  */
 int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device)
 {
-	char path[PATH_LEN];
+	char path[PATH_LEN], dir[PATH_LEN];
 	int lock = lock_keys(run), r;
 
 	if (lock < 0) {
 		bts_fail(errno, "the key lock: %s", strerror(errno));
 		return -1;
 	}
+	beside(dir, run, "keys");	/* one that a running program gave it: it has lost it */
+	if (snprintf(path, sizeof(path), "%s/%s", dir, device) < (int)sizeof(path))
+		unlink(path);
 	snprintf(path, sizeof(path), "%s/%s/%s/info", key_dir, adapter, device);
 	r = unlink(path) < 0 && errno != ENOENT ? -1 : 0;
 	if (r < 0)

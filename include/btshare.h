@@ -456,6 +456,22 @@ BTS_API int bts_forget(struct bts *b, const char *address);
 /* The same, and the device's links are ended: for a device that is to be kept out from now. */
 BTS_API int bts_forget_links(struct bts *b, const char *address);
 /*
+ * Give a device keys that both sides got in another way than by pairing. They are loaded as those
+ * of a pairing are, as authenticated keys of Secure Connections, and they take the place of
+ * all keys that the device had, of either kind. LE and CLASSIC: 16 bytes each, in the order bluetoothd's files have
+ * them, or NULL for none of that kind. PEER is the device's own address: public, or a static
+ * random one (LE only).
+ *
+ * STORE 0: until this program ends, and whatever other program loads the keys meanwhile. The
+ * device's stored keys come back after it. Both NULL takes such keys back sooner; a link that is
+ * up stays up. STORE 1: in the key directory. bts_forget() removes either.
+ *
+ * This needs root itself, not the helper: whoever may run that may use Bluetooth, but may not
+ * decide what key a device has. 0, or -1 with errno and bts_why(): EPERM, EINVAL, and EBUSY when
+ * another program has given this device a key.
+ */
+BTS_API int bts_set_keys(struct bts *b, const struct bts_peer *peer, const unsigned char *le, const unsigned char *classic, int store);
+/*
  * What keys a device has, for classic Bluetooth and for LE: from the key files, which a program
  * need not be able to read itself. 0, or -1 with bts_why().
  */
