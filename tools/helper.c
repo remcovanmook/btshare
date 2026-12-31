@@ -104,7 +104,7 @@ int main(int argc, char **argv)
 		if (bts_addr_parse(argv[3], device) < 0)
 			return 2;
 		bts_addr_str(name, device);
-		r = (int)bts_keys_of(KEY_DIR, b.addr_s, name);
+		r = (int)bts_keys_of(b.run, KEY_DIR, b.addr_s, name);
 		return send(3, &r, sizeof(r), MSG_NOSIGNAL) == (ssize_t)sizeof(r) ? 0 : 1;
 	}
 	if (!strcmp(argv[1], "store") || !strcmp(argv[1], "forget")) {

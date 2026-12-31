@@ -543,5 +543,6 @@ static int forget(struct bts *b, const char *address, int end_links)
 	}
 	if (b->helped)
 		return bts_helper_msg("forget", b->index, device, NULL, 0);
+	bts_given_drop(b, device);
 	return bts_keys_forget(b->run, b->key_dir, b->addr_s, device);
 }

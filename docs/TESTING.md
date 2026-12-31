@@ -294,6 +294,16 @@ Two programs that joined at the same moment: one was refused as if bluetoothd ha
 
 Tested without an adapter only (`make check`): forgetting a device whose keys are in bluetoothd's directory, and a store that keeps the other kind of link's keys. Not tested: a key list too long for one command, and the new helper actions for a program that is not root.
 
+## Keys that were not made in a pairing
+
+`bts_set_keys`, called by btconsole on a ROCK 5B+ (Realtek adapter, kernel 6.1), with an Intel adapter on another machine as the other side. Both sides had the same LE key and had not paired:
+
+- A stored key: the devices connected with an encrypted link, and the capture has no pairing messages.
+- A key that is not stored, given to a device after it had connected: accepted in nine first connections out of ten. The tenth lost its first packet in the kernel, before any key was used.
+- After `bts_forget`, the device was refused.
+
+`make check` tests the files, the claims and what the kernel is asked to load, against a stand-in for the kernel. Not tested over the air: a classic key, a device with a static random address, and two programs that give keys on one adapter.
+
 ## A Mac and GATT over classic Bluetooth
 
 A Mac can run GATT over a classic link, on PSM 31, and btshare serves GATT over LE only. What a Mac does about that was watched from the box's side, with the macOS client of bt-console.

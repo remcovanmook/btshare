@@ -718,6 +718,7 @@ void bts_leave(struct bts *b)
 	b->gatt = NULL;
 	bts_pair_drop(b);
 	bts_sdp_drop(b);
+	bts_given_drop(b, NULL);
 	free(b->reports);
 	if (b->watch >= 0)
 		close(b->watch);
@@ -780,7 +781,7 @@ int bts_device_keys(struct bts *b, const char *address, struct bts_device_keys *
 	}
 	bts_addr_str(device, peer);
 	if (!b->helped)
-		bits = (int)bts_keys_of(b->key_dir, b->addr_s, device);
+		bits = (int)bts_keys_of(b->run, b->key_dir, b->addr_s, device);
 	else if (bts_helper_ask("keys", b->index, device, NULL, 0, &bits) < 0) {
 		bts_fail(EPERM, "the helper did not say what keys %s has", device);
 		return -1;

@@ -194,6 +194,7 @@ struct bts {
 	int interval;		/* the claim of the LE interval this program wants; -1: none */
 	int interval_set;	/* the adapter's interval was set from here */
 	int set_connectable;	/* "connectable" was switched on here: again when the adapter comes back */
+	struct bts_given *given;	/* keys that this program gave devices for as long as it runs (keys.c) */
 	int helped;		/* not root: the privileged sockets and the keys come from the helper (helper.c) */
 };
 
@@ -373,11 +374,12 @@ void bts_mgmt_event(struct bts *b, unsigned ev, unsigned index, const uint8_t *p
 int bts_keys_load(struct bts *b);
 int bts_keys_store(const char *run, const char *key_dir, const char *adapter, const struct bts_newkeys *k);
 int bts_keys_forget(const char *run, const char *key_dir, const char *adapter, const char *device);
-int bts_keys_count(const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4]);
+int bts_keys_count(const char *run, const char *key_dir, const char *bluez_dir, const char *adapter, int counts[4]);
 extern const char *bts_bluez_keys;
 int bts_seen_get(const char *key_dir, const char *adapter, const char *device);
 int bts_seen_put(const char *key_dir, const char *adapter, const char *device, int sum);
-unsigned bts_keys_of(const char *key_dir, const char *adapter, const char *device);
+void bts_given_drop(struct bts *b, const char *device);
+unsigned bts_keys_of(const char *run, const char *key_dir, const char *adapter, const char *device);
 #define BTS_KEY_PRESENT	1u
 #define BTS_KEY_AUTH	2u
 #define BTS_KEY_SC	4u
